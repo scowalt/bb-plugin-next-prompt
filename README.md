@@ -33,8 +33,9 @@ end of the agent's reply (up to 24,000 characters) go to
 the key `opencode auth login` stores in
 `$XDG_DATA_HOME/opencode/auth.json`, falling back to `OPENCODE_GO_API_KEY`.
 
-Suggestions live in server memory and clear on restart. They show in existing
-threads only, not on the new-thread screen.
+Suggestions persist in bb plugin storage across restarts, and opening an
+already-idle thread with no cached suggestion generates them on demand. They
+show in existing threads only, not on the new-thread screen.
 
 ## Develop
 
