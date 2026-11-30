@@ -10,7 +10,8 @@ import {
   parseSuggestions,
 } from "./suggest.ts";
 
-const REQUEST_TIMEOUT_MS = 45_000;
+const REQUEST_TIMEOUT_MS = 120_000;
+const TIMED_OUT = Symbol("timed out");
 const RECENT_USER_MESSAGES = 10;
 const SIGNAL = "suggestion-changed";
 const STORAGE_PREFIX = "suggestion:";
@@ -135,7 +136,10 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
     ) {
       const controller = new AbortController();
       inFlight.set(threadId, controller);
-      const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      const timeout = setTimeout(
+        () => controller.abort(TIMED_OUT),
+        REQUEST_TIMEOUT_MS,
+      );
       try {
         await runSuggest(threadId, title, assistantText, controller);
       } catch (error) {
@@ -146,6 +150,11 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
         }
       } finally {
         clearTimeout(timeout);
+        if (controller.signal.reason === TIMED_OUT) {
+          bb.log.warn(
+            `suggestion for ${threadId} timed out after ${REQUEST_TIMEOUT_MS / 1000}s`,
+          );
+        }
         if (inFlight.get(threadId) === controller) inFlight.delete(threadId);
       }
     }
@@ -154,7 +163,10 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
       if (inFlight.has(threadId)) return;
       const controller = new AbortController();
       inFlight.set(threadId, controller);
-      const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      const timeout = setTimeout(
+        () => controller.abort(TIMED_OUT),
+        REQUEST_TIMEOUT_MS,
+      );
       try {
         if (!(await settings.get()).enabled) return;
         const thread = await bb.sdk.threads.get({
@@ -191,6 +203,11 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
         }
       } finally {
         clearTimeout(timeout);
+        if (controller.signal.reason === TIMED_OUT) {
+          bb.log.warn(
+            `suggestion for ${threadId} timed out after ${REQUEST_TIMEOUT_MS / 1000}s`,
+          );
+        }
         if (inFlight.get(threadId) === controller) inFlight.delete(threadId);
       }
     }
