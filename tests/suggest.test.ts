@@ -26,7 +26,7 @@ test("buildMessages keeps the tail of a long agent reply", () => {
   const messages = buildMessages({
     title: "Fix login",
     userMessages: ["fix the login bug"],
-    assistantText: `${"a".repeat(7000)}THE END`,
+    assistantText: `${"a".repeat(25_000)}THE END`,
     count: 3,
   });
   assert.equal(messages[0].role, "system");
@@ -34,7 +34,7 @@ test("buildMessages keeps the tail of a long agent reply", () => {
   assert.match(messages[1].content, /Thread title: Fix login/);
   assert.match(messages[1].content, /1\. fix the login bug/);
   assert.match(messages[1].content, /THE END/);
-  assert.ok(messages[1].content.length < 7000);
+  assert.ok(messages[1].content.length < 25_000);
 });
 
 test("entryText joins only text blocks", () => {

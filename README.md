@@ -27,8 +27,8 @@ bb plugin update next-prompt   # later releases in the same range
 
 ## What it sends where
 
-The thread title, your last three messages (up to 800 characters each) and the
-end of the agent's reply (up to 6000 characters) go to
+The thread title, your last 10 messages (up to 2,400 characters each) and the
+end of the agent's reply (up to 24,000 characters) go to
 `https://opencode.ai/inference/go/openai/v1/chat/completions`. The plugin reads
 the key `opencode auth login` stores in
 `$XDG_DATA_HOME/opencode/auth.json`, falling back to `OPENCODE_GO_API_KEY`.

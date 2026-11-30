@@ -1,7 +1,7 @@
 import type { ChatMessage } from "./opencode-go.ts";
 
-const MAX_ASSISTANT_CHARS = 6000;
-const MAX_USER_CHARS = 800;
+const MAX_ASSISTANT_CHARS = 24_000;
+const MAX_USER_CHARS = 2_400;
 const MAX_SUGGESTION_CHARS = 400;
 
 export const DEFAULT_SUGGESTION_COUNT = 3;

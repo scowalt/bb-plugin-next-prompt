@@ -10,8 +10,8 @@ import {
   parseSuggestions,
 } from "./suggest.ts";
 
-const REQUEST_TIMEOUT_MS = 20_000;
-const RECENT_USER_MESSAGES = 3;
+const REQUEST_TIMEOUT_MS = 45_000;
+const RECENT_USER_MESSAGES = 10;
 const SIGNAL = "suggestion-changed";
 
 export default async function plugin(bb: BbPluginApi) {
