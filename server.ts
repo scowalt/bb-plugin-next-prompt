@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { rpcContract } from "./contract.ts";
+import { type SuggestionView, rpcContract } from "./contract.ts";
 import { DEFAULT_MODEL, complete, readOpencodeGoKey } from "./opencode-go.ts";
 import {
   DEFAULT_SUGGESTION_COUNT,
@@ -10,18 +10,56 @@ import {
   parseSuggestions,
 } from "./suggest.ts";
 
-const REQUEST_TIMEOUT_MS = 120_000;
+export const REQUEST_TIMEOUT_MS = 120_000;
 const TIMED_OUT = Symbol("timed out");
 const RECENT_USER_MESSAGES = 10;
 const SIGNAL = "suggestion-changed";
 const STORAGE_PREFIX = "suggestion:";
 
-interface StoredSuggestion {
-  options: string[];
+/** A finished attempt for the thread's latest turn, kept in plugin KV. */
+const storedSchema = z.union([
+  z.discriminatedUnion("state", [
+    z.object({ state: z.literal("ready"), options: z.array(z.string()).min(1) }),
+    z.object({ state: z.literal("none") }),
+    z.object({ state: z.literal("failed"), error: z.string() }),
+    z.object({ state: z.literal("dismissed") }),
+  ]),
+  // Written by 0.1.4 and earlier, where a dismissal also stored no options.
+  z
+    .object({ options: z.array(z.string()) })
+    .transform(({ options }) =>
+      options.length > 0
+        ? { state: "ready" as const, options }
+        : { state: "dismissed" as const },
+    ),
+]);
+
+type Stored = z.output<typeof storedSchema>;
+
+interface Turn {
+  title: string | null;
+  assistantText: string;
+}
+
+interface Job {
+  controller: AbortController;
+  startedAt: number;
 }
 
 function storageKey(threadId: string): string {
   return `${STORAGE_PREFIX}${threadId}`;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function pendingView(job: Job): SuggestionView {
+  return { state: "pending", startedAt: job.startedAt };
+}
+
+function storedView(stored: Stored): SuggestionView {
+  return stored.state === "dismissed" ? { state: "hidden" } : stored;
 }
 
 export interface PluginDeps {
@@ -59,32 +97,32 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
       },
     });
 
-    const inFlight = new Map<string, AbortController>();
+    const inFlight = new Map<string, Job>();
 
-    function abortInFlight(threadId: string) {
-      inFlight.get(threadId)?.abort();
+    function changed(threadId: string) {
+      bb.realtime.publish(SIGNAL, { threadId });
+    }
+
+    async function readStored(threadId: string): Promise<Stored | undefined> {
+      const raw = await bb.storage.kv.get<unknown>(storageKey(threadId));
+      if (raw === undefined) return undefined;
+      const parsed = storedSchema.safeParse(raw);
+      return parsed.success ? parsed.data : undefined;
+    }
+
+    function abortInFlight(threadId: string): boolean {
+      const job = inFlight.get(threadId);
+      job?.controller.abort();
       inFlight.delete(threadId);
+      return job !== undefined;
     }
 
     async function forget(threadId: string) {
-      abortInFlight(threadId);
-      const existing = await bb.storage.kv.get<StoredSuggestion>(
-        storageKey(threadId),
-      );
-      if (existing !== undefined) {
-        await bb.storage.kv.delete(storageKey(threadId));
-        if (existing.options.length > 0) {
-          bb.realtime.publish(SIGNAL, { threadId });
-        }
-      }
-    }
-
-    async function dismiss(threadId: string) {
-      abortInFlight(threadId);
-      await bb.storage.kv.set(storageKey(threadId), {
-        options: [],
-      } satisfies StoredSuggestion);
-      bb.realtime.publish(SIGNAL, { threadId });
+      const wasPending = abortInFlight(threadId);
+      const existed =
+        (await bb.storage.kv.get<unknown>(storageKey(threadId))) !== undefined;
+      if (existed) await bb.storage.kv.delete(storageKey(threadId));
+      if (wasPending || existed) changed(threadId);
     }
 
     async function userMessages(threadId: string): Promise<string[]> {
@@ -99,117 +137,116 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
         .slice(-RECENT_USER_MESSAGES);
     }
 
-    async function runSuggest(
+    async function write(
       threadId: string,
-      title: string | null,
-      assistantText: string,
-      controller: AbortController,
-    ) {
+      turn: Turn,
+      signal: AbortSignal,
+    ): Promise<Stored> {
       const config = await settings.get();
       const model = config.model.trim() || DEFAULT_MODEL;
-      const count = config.count;
       const raw = await complete(
         deps,
         model,
         buildMessages({
-          title,
+          title: turn.title,
           userMessages: await userMessages(threadId),
-          assistantText,
-          count,
+          assistantText: turn.assistantText,
+          count: config.count,
         }),
-        controller.signal,
+        signal,
       );
-      if (controller.signal.aborted) return;
-      const options = parseSuggestions(raw, count);
-      await bb.storage.kv.set(storageKey(threadId), {
-        options,
-      } satisfies StoredSuggestion);
-      if (options.length > 0) {
-        bb.realtime.publish(SIGNAL, { threadId });
-      }
+      const options = parseSuggestions(raw, config.count);
+      return options.length > 0
+        ? { state: "ready", options }
+        : { state: "none" };
     }
 
-    async function suggest(
+    /**
+     * Starts writing suggestions for the turn and marks the thread pending.
+     * `done` resolves once the outcome is stored, unless a newer turn, a
+     * dismissal or a retry replaced this job first.
+     */
+    function generate(
       threadId: string,
-      title: string | null,
-      assistantText: string,
-    ) {
-      const controller = new AbortController();
-      inFlight.set(threadId, controller);
-      const timeout = setTimeout(
-        () => controller.abort(TIMED_OUT),
-        REQUEST_TIMEOUT_MS,
-      );
-      try {
-        await runSuggest(threadId, title, assistantText, controller);
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          bb.log.warn(
-            `suggestion for ${threadId} failed: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      } finally {
-        clearTimeout(timeout);
-        if (controller.signal.reason === TIMED_OUT) {
-          bb.log.warn(
-            `suggestion for ${threadId} timed out after ${REQUEST_TIMEOUT_MS / 1000}s`,
-          );
-        }
-        if (inFlight.get(threadId) === controller) inFlight.delete(threadId);
-      }
+      turn: Turn,
+    ): { job: Job; done: Promise<void> } {
+      abortInFlight(threadId);
+      const job: Job = {
+        controller: new AbortController(),
+        startedAt: Date.now(),
+      };
+      inFlight.set(threadId, job);
+      changed(threadId);
+      const done = settle(threadId, turn, job).catch((error: unknown) => {
+        bb.log.warn(
+          `storing suggestion for ${threadId} failed: ${errorMessage(error)}`,
+        );
+      });
+      return { job, done };
     }
 
-    async function maybeSuggestIdle(threadId: string) {
-      if (inFlight.has(threadId)) return;
-      const controller = new AbortController();
-      inFlight.set(threadId, controller);
+    async function settle(threadId: string, turn: Turn, job: Job) {
+      const { signal } = job.controller;
       const timeout = setTimeout(
-        () => controller.abort(TIMED_OUT),
+        () => job.controller.abort(TIMED_OUT),
         REQUEST_TIMEOUT_MS,
       );
+      let outcome: Stored;
       try {
-        if (!(await settings.get()).enabled) return;
-        const thread = await bb.sdk.threads.get({
-          threadId,
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        if (
-          thread.status !== "idle" ||
-          thread.visibility === "hidden" ||
-          thread.archivedAt !== null ||
-          thread.deletedAt !== null
-        ) {
-          return;
-        }
-        const { output } = await bb.sdk.threads.output({
-          threadId,
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted || output === null || !output.trim()) {
-          return;
-        }
-        await runSuggest(
-          thread.id,
-          thread.title ?? thread.titleFallback,
-          output,
-          controller,
-        );
+        outcome = await write(threadId, turn, signal);
       } catch (error) {
-        if (!controller.signal.aborted) {
-          bb.log.warn(
-            `suggestion for ${threadId} failed: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
+        const message =
+          signal.reason === TIMED_OUT
+            ? `OpenCode Go did not answer within ${REQUEST_TIMEOUT_MS / 1000}s`
+            : errorMessage(error);
+        outcome = { state: "failed", error: message };
       } finally {
         clearTimeout(timeout);
-        if (controller.signal.reason === TIMED_OUT) {
-          bb.log.warn(
-            `suggestion for ${threadId} timed out after ${REQUEST_TIMEOUT_MS / 1000}s`,
-          );
-        }
-        if (inFlight.get(threadId) === controller) inFlight.delete(threadId);
       }
+      if (inFlight.get(threadId) !== job) return;
+      inFlight.delete(threadId);
+      if (outcome.state === "failed") {
+        bb.log.warn(`suggestion for ${threadId} failed: ${outcome.error}`);
+      }
+      await bb.storage.kv.set(storageKey(threadId), outcome);
+      changed(threadId);
+    }
+
+    /** The idle thread's latest turn, or null when it shouldn't get suggestions. */
+    async function idleTurn(threadId: string): Promise<Turn | null> {
+      const thread = await bb.sdk.threads.get({ threadId });
+      if (
+        thread.status !== "idle" ||
+        thread.visibility === "hidden" ||
+        thread.archivedAt !== null ||
+        thread.deletedAt !== null
+      ) {
+        return null;
+      }
+      const { output } = await bb.sdk.threads.output({ threadId });
+      if (output === null || !output.trim()) return null;
+      return { title: thread.title ?? thread.titleFallback, assistantText: output };
+    }
+
+    /** What the banner shows, starting generation for an idle thread with no outcome yet. */
+    async function view(threadId: string): Promise<SuggestionView> {
+      const job = inFlight.get(threadId);
+      if (job) return pendingView(job);
+      const stored = await readStored(threadId);
+      if (stored) return storedView(stored);
+      if (!(await settings.get()).enabled) return { state: "hidden" };
+      let turn: Turn | null;
+      try {
+        turn = await idleTurn(threadId);
+      } catch (error) {
+        const message = `Could not read the thread: ${errorMessage(error)}`;
+        bb.log.warn(`suggestion for ${threadId} failed: ${message}`);
+        return { state: "failed", error: message };
+      }
+      if (turn === null) return { state: "hidden" };
+      const started = inFlight.get(threadId);
+      if (started) return pendingView(started);
+      return pendingView(generate(threadId, turn).job);
     }
 
     bb.events.on("thread.active", ({ thread }) => forget(thread.id));
@@ -220,26 +257,25 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
       await forget(thread.id);
       if (thread.visibility === "hidden" || lastAssistantText === null) return;
       if (!(await settings.get()).enabled) return;
-      await suggest(
-        thread.id,
-        thread.title ?? thread.titleFallback,
-        lastAssistantText,
-      );
+      await generate(thread.id, {
+        title: thread.title ?? thread.titleFallback,
+        assistantText: lastAssistantText,
+      }).done;
     });
 
     bb.rpc.register(rpcContract, {
-      async suggestion({ threadId }) {
-        const stored = await bb.storage.kv.get<StoredSuggestion>(
-          storageKey(threadId),
-        );
-        if (stored !== undefined) {
-          return { options: stored.options };
-        }
-        void maybeSuggestIdle(threadId);
-        return { options: [] };
+      suggestion: ({ threadId }) => view(threadId),
+      async retry({ threadId }) {
+        abortInFlight(threadId);
+        await bb.storage.kv.delete(storageKey(threadId));
+        return view(threadId);
       },
       async dismiss({ threadId }) {
-        await dismiss(threadId);
+        abortInFlight(threadId);
+        await bb.storage.kv.set(storageKey(threadId), {
+          state: "dismissed",
+        } satisfies Stored);
+        changed(threadId);
         return { ok: true as const };
       },
     });

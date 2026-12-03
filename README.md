@@ -6,8 +6,14 @@ When a thread goes idle, the plugin sends your last few messages, the thread
 title and the agent's reply to your OpenCode Go subscription and asks it to
 write a few different messages you might type next, most likely first. Each
 appears as a chip above the composer. Click one to put its text in the
-composer, or click × to dismiss them all. When the work looks finished, the
-model answers `NONE` and no chips appear.
+composer, or click × to dismiss them all.
+
+The banner always says where the suggestions stand:
+
+- **Writing next prompts… 12s** while the model works. It gives up after 120s.
+- **No next prompts: <reason>** with a **Retry** button when the request
+  failed or timed out, such as a missing OpenCode Go key or an unknown model.
+- **No obvious next step** when the model answers `NONE`.
 
 ## Install
 
