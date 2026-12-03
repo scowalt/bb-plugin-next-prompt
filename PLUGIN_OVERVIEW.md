@@ -3,7 +3,7 @@ Suggests your next message after each agent turn, written by your OpenCode Go su
 ## What you get
 
 - Chips above the thread composer with a few predicted next messages, most likely first. Click one to insert its text, or × to dismiss them.
-- No chips when the model sees no obvious next step.
+- A spinner while they're being written, the reason and a Retry button when they fail, and a note when the model sees no obvious next step.
 
 ## What it sends where
 
