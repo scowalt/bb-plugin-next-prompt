@@ -16,10 +16,10 @@
     "app": "./app.tsx"
   },
   "scripts": {
-    "build": "bb plugin build .",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.ts",
-    "check": "npm run typecheck && npm test && npm run build",
+    "build": "bun --bun run bb plugin build .",
+    "typecheck": "bun --bun run tsc --noEmit",
+    "test": "bun test",
+    "check": "bun run typecheck && bun run test && bun run build",
     "check:git-install": "scripts/git-install-build.sh"
   },
   "dependencies": {
