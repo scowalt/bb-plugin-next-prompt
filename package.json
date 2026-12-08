@@ -35,6 +35,7 @@
     "hono": "^4.11.9",
     "typescript": "^5.7.0"
   },
+  "trustedDependencies": [],
   "license": "MIT",
   "repository": {
     "type": "git",
