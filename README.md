@@ -46,15 +46,15 @@ show in existing threads only, not on the new-thread screen.
 ## Develop
 
 ```sh
-npm install --include=dev
-npm run check             # typecheck, test, build
-npm run check:git-install # build the way `bb plugin install git:` does
+bun install
+bun run check             # typecheck, test, build
+bun run check:git-install # build the way `bb plugin install git:` does
 ```
 
 ## Release
 
 ```sh
-npm version patch   # or minor / major
+bun pm version patch   # or minor / major
 git push --follow-tags
 ```
 
