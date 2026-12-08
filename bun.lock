@@ -5,7 +5,7 @@
     "": {
       "name": "bb-plugin-next-prompt",
       "dependencies": {
-        "zod": "^4.6.5",
+        "zod": "4.6.7",
       },
       "devDependencies": {
         "@get-bb/plugin-sdk": "0.6.150",
@@ -19,6 +19,7 @@
       },
     },
   },
+  "trustedDependencies": [],
   "packages": {
     "@get-bb/plugin-sdk": ["@get-bb/plugin-sdk@0.6.150", "", { "dependencies": { "@tanstack/react-query": "^5.106.1", "cross-spawn": "^7.0.6", "zod": "^4.6.7" }, "peerDependencies": { "@testing-library/react": "^16.3.2", "@types/better-sqlite3": "^7.6.12", "@types/react": "^19.0.0", "better-sqlite3": ">=12", "cron-parser": "^5.5.0", "hono": "^4.11.9", "react": "^19.0.0", "react-dom": "^19.0.0" }, "optionalPeers": ["@testing-library/react", "@types/better-sqlite3", "@types/react", "better-sqlite3", "cron-parser", "hono", "react", "react-dom"] }, "sha512-13cMFFtzcIKkLYV3hzm5uD7SQfIeN/Jl045wpUl45kGFXTlrOCYESnykHhcayYWkwgDpQNg3E0x9oHb9wmZFwg=="],
 
