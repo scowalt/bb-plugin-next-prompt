@@ -1,5 +1,6 @@
 .next-prompt-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   margin: 0 12px 6px;
@@ -24,10 +25,45 @@
   color: var(--foreground);
   background: var(--accent);
 }
-.next-prompt-dismiss {
-  padding: 2px 6px;
+.next-prompt-icon-button {
+  display: inline-flex;
+  padding: 2px 4px;
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
+}
+.next-prompt-icon-button svg {
+  width: 14px;
+  height: 14px;
+}
+.next-prompt-status {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  flex-wrap: nowrap;
+}
+.next-prompt-status svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.next-prompt-spin {
+  animation: next-prompt-spin 1s linear infinite;
+}
+@keyframes next-prompt-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.next-prompt-error-icon {
+  color: var(--destructive);
+}
+.next-prompt-error {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.next-prompt-status .next-prompt-text {
+  flex: none;
 }
