@@ -32,7 +32,7 @@ bb plugin update next-prompt   # later releases in the same range
 - **Harness** — **Claude Code** (default) runs `claude -p` on the bb server,
   billed to your Claude subscription. **OpenCode Go** calls its API with your
   OpenCode Go key.
-- **Claude Code model** — anything `claude --model` accepts; default `haiku`.
+- **Claude Code model** — anything `claude --model` accepts; default `sonnet`, run at low effort. Sonnet writes sharper suggestions than `haiku` and answers NONE when a thread is finished; `haiku` uses about a fifth of the quota.
 - **OpenCode Go model** — an OpenCode Go model id; default `glm-5.3-flash`.
 - **Suggestions** — how many options to ask for, 1 to 5; default 3. The model
   may offer fewer when there are fewer sensible next steps.
