@@ -1,7 +1,25 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { type SuggestionView, rpcContract } from "./contract.ts";
-import { DEFAULT_MODEL, complete, readOpencodeGoKey } from "./opencode-go.ts";
+import {
+  DEFAULT_CLAUDE_CODE_MODEL,
+  type RunClaude,
+  completeWithClaudeCode,
+  runClaude,
+} from "./claude-code.ts";
+import {
+  type ChatMessage,
+  DEFAULT_HARNESS,
+  HARNESSES,
+  HARNESS_LABELS,
+  type Harness,
+  isHarness,
+} from "./harness.ts";
+import {
+  DEFAULT_OPENCODE_GO_MODEL,
+  completeWithOpencodeGo,
+  readOpencodeGoKey,
+} from "./opencode-go.ts";
 import {
   DEFAULT_SUGGESTION_COUNT,
   MAX_SUGGESTION_COUNT,
@@ -65,12 +83,37 @@ function storedView(stored: Stored): SuggestionView {
 export interface PluginDeps {
   fetch: typeof fetch;
   readKey: () => Promise<string>;
+  runClaude: RunClaude;
 }
 
 const defaultDeps: PluginDeps = {
   fetch: globalThis.fetch,
   readKey: () => readOpencodeGoKey(),
+  runClaude,
 };
+
+interface Backend {
+  harness: Harness;
+  model: string;
+}
+
+function complete(
+  deps: PluginDeps,
+  { harness, model }: Backend,
+  messages: readonly ChatMessage[],
+  signal: AbortSignal,
+): Promise<string> {
+  switch (harness) {
+    case "claude-code":
+      return completeWithClaudeCode(deps.runClaude, model, messages, signal);
+    case "opencode-go":
+      return completeWithOpencodeGo(deps, model, messages, signal);
+    default: {
+      const _exhaustive: never = harness;
+      return _exhaustive;
+    }
+  }
+}
 
 export function createPlugin(deps: PluginDeps = defaultDeps) {
   return async function plugin(bb: BbPluginApi) {
@@ -81,12 +124,28 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
         description: "Write a suggested next message after each agent turn.",
         default: true,
       },
-      model: {
-        type: "string",
-        label: "Model",
+      harness: {
+        type: "select",
+        label: "Harness",
         description:
-          "OpenCode Go model id, such as glm-5.3-flash or deepseek-v4.1-flash.",
-        default: DEFAULT_MODEL,
+          "Where suggestions are written: Claude Code uses your Claude subscription, OpenCode Go your OpenCode Go key.",
+        options: [...HARNESSES],
+        experimental_optionLabels: HARNESS_LABELS,
+        default: DEFAULT_HARNESS,
+      },
+      claudeCodeModel: {
+        type: "string",
+        label: "Claude Code model",
+        description:
+          "Model alias or id for `claude --model`, such as haiku or sonnet. Used when the harness is Claude Code.",
+        default: DEFAULT_CLAUDE_CODE_MODEL,
+      },
+      opencodeGoModel: {
+        type: "string",
+        label: "OpenCode Go model",
+        description:
+          "OpenCode Go model id, such as glm-5.3-flash or deepseek-v4.1-flash. Used when the harness is OpenCode Go.",
+        default: DEFAULT_OPENCODE_GO_MODEL,
       },
       count: {
         type: "number",
@@ -137,16 +196,26 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
         .slice(-RECENT_USER_MESSAGES);
     }
 
+    async function backendFromSettings(): Promise<Backend> {
+      const config = await settings.get();
+      const harness = isHarness(config.harness) ? config.harness : DEFAULT_HARNESS;
+      const model =
+        harness === "claude-code"
+          ? config.claudeCodeModel.trim() || DEFAULT_CLAUDE_CODE_MODEL
+          : config.opencodeGoModel.trim() || DEFAULT_OPENCODE_GO_MODEL;
+      return { harness, model };
+    }
+
     async function write(
       threadId: string,
       turn: Turn,
+      backend: Backend,
       signal: AbortSignal,
     ): Promise<Stored> {
       const config = await settings.get();
-      const model = config.model.trim() || DEFAULT_MODEL;
       const raw = await complete(
         deps,
-        model,
+        backend,
         buildMessages({
           title: turn.title,
           userMessages: await userMessages(threadId),
@@ -192,12 +261,14 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
         REQUEST_TIMEOUT_MS,
       );
       let outcome: Stored;
+      let backend: Backend | null = null;
       try {
-        outcome = await write(threadId, turn, signal);
+        backend = await backendFromSettings();
+        outcome = await write(threadId, turn, backend, signal);
       } catch (error) {
         const message =
-          signal.reason === TIMED_OUT
-            ? `OpenCode Go did not answer within ${REQUEST_TIMEOUT_MS / 1000}s`
+          signal.reason === TIMED_OUT && backend
+            ? `${HARNESS_LABELS[backend.harness]} did not answer within ${REQUEST_TIMEOUT_MS / 1000}s`
             : errorMessage(error);
         outcome = { state: "failed", error: message };
       } finally {

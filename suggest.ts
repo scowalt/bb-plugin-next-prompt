@@ -1,4 +1,4 @@
-import type { ChatMessage } from "./opencode-go.ts";
+import type { ChatMessage } from "./harness.ts";
 
 const MAX_ASSISTANT_CHARS = 24_000;
 const MAX_USER_CHARS = 2_400;

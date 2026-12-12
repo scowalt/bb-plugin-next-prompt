@@ -3,11 +3,12 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import type { ChatMessage } from "./harness.ts";
 
 export const CHAT_COMPLETIONS_URL =
   "https://opencode.ai/inference/go/openai/v1/chat/completions";
 export const USER_AGENT = "bb-plugin-next-prompt/0.1.1";
-export const DEFAULT_MODEL = "glm-5.3-flash";
+export const DEFAULT_OPENCODE_GO_MODEL = "glm-5.3-flash";
 const MAX_TOKENS = 4096;
 
 const authFileSchema = z.object({
@@ -21,11 +22,6 @@ const completionSchema = z.object({
 });
 
 const errorSchema = z.object({ error: z.object({ message: z.string() }) });
-
-export interface ChatMessage {
-  role: "system" | "user";
-  content: string;
-}
 
 export function opencodeAuthPath(env: NodeJS.ProcessEnv = process.env): string {
   const dataHome = env.XDG_DATA_HOME || join(homedir(), ".local", "share");
@@ -65,13 +61,13 @@ async function upstreamMessage(response: Response): Promise<string> {
   return `OpenCode Go HTTP ${response.status}: ${detail}`;
 }
 
-export interface CompleteDeps {
+export interface OpencodeGoDeps {
   fetch: typeof fetch;
   readKey: () => Promise<string>;
 }
 
-export async function complete(
-  deps: CompleteDeps,
+export async function completeWithOpencodeGo(
+  deps: OpencodeGoDeps,
   model: string,
   messages: readonly ChatMessage[],
   signal: AbortSignal,

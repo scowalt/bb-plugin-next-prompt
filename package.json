@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Next Prompt",
-    "description": "Suggests your next message after each agent turn, written by your OpenCode Go subscription.",
+    "description": "Suggests your next message after each agent turn, written by your Claude subscription through Claude Code, or by OpenCode Go.",
     "branding": {
       "icon": "Sparkles"
     },
