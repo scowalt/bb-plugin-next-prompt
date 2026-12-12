@@ -1,4 +1,4 @@
-Suggests your next message after each agent turn, written by your OpenCode Go subscription.
+Suggests your next message after each agent turn, written by your Claude subscription through Claude Code, or by OpenCode Go.
 
 ## What you get
 
@@ -7,4 +7,4 @@ Suggests your next message after each agent turn, written by your OpenCode Go su
 
 ## What it sends where
 
-The thread title, your last three messages and the end of the agent's latest reply go to OpenCode Go. It uses the key `opencode auth login` stored on the server machine.
+The thread title, your last 10 messages and the end of the agent's latest reply go to the harness you pick in settings: `claude -p` on the server machine, signed in to your Claude subscription (default model Haiku), or OpenCode Go with the key `opencode auth login` stored there.

@@ -11,5 +11,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["server.ts", "app.tsx", "contract.ts", "opencode-go.ts", "suggest.ts", "tests"]
+  "include": ["server.ts", "app.tsx", "contract.ts", "claude-code.ts", "harness.ts", "opencode-go.ts", "suggest.ts", "tests"]
 }

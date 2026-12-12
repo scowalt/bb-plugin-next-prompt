@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { ProcessResult } from "../claude-code.ts";
 import type { SuggestionView } from "../contract.ts";
 import { REQUEST_TIMEOUT_MS, createPlugin } from "../server.ts";
 
@@ -18,6 +19,8 @@ function makeHarness(options?: {
   output?: string | null;
   completionText?: string;
   fetch?: typeof fetch;
+  settings?: Record<string, unknown>;
+  runClaude?: (args: readonly string[], stdin: string, signal: AbortSignal) => Promise<ProcessResult>;
   threadsGet?: () => Promise<unknown>;
 }) {
   const kv = options?.kv ?? new Map<string, unknown>();
@@ -33,7 +36,14 @@ function makeHarness(options?: {
   const bb = {
     settings: {
       define: () => ({
-        get: async () => ({ enabled: true, model: "glm-5.3-flash", count: 3 }),
+        get: async () => ({
+          enabled: true,
+          harness: "opencode-go",
+          claudeCodeModel: "haiku",
+          opencodeGoModel: "glm-5.3-flash",
+          count: 3,
+          ...options?.settings,
+        }),
       }),
     },
     storage: {
@@ -108,6 +118,10 @@ function makeHarness(options?: {
     await createPlugin({
       fetch: fakeFetch,
       readKey: async () => "test-key",
+      runClaude: async (args, stdin, signal) => {
+        if (!options?.runClaude) throw new Error("unexpected Claude Code call");
+        return options.runClaude(args, stdin, signal);
+      },
     })(bb);
     assert.ok(rpcHandlers, "rpc handlers should be registered");
     return rpcHandlers;
@@ -343,4 +357,103 @@ test("does not lazily generate for non-idle or hidden threads", async () => {
   assert.deepEqual(await rpc.suggestion({ threadId: "thr_run" }), { state: "hidden" });
   await settle();
   assert.equal(running.getFetchCount(), 0);
+});
+
+function claudeResult(result: string, isError = false): ProcessResult {
+  return {
+    code: isError ? 1 : 0,
+    stdout: JSON.stringify({ type: "result", is_error: isError, result }),
+    stderr: "",
+  };
+}
+
+test("writes suggestions with Claude Code and the configured model", async () => {
+  const calls: Array<{ args: readonly string[]; stdin: string }> = [];
+  const harness = makeHarness({
+    settings: { harness: "claude-code", claudeCodeModel: "sonnet" },
+    runClaude: async (args, stdin) => {
+      calls.push({ args, stdin });
+      return claudeResult("Delete them all\nKeep EO89 4K and delete the rest");
+    },
+  });
+  const rpc = await harness.init();
+  await harness.emit("thread.idle", idleEvent("thr_claude"));
+
+  assert.deepEqual(await rpc.suggestion({ threadId: "thr_claude" }), READY);
+  assert.equal(harness.getFetchCount(), 0);
+  assert.equal(calls.length, 1);
+  const [{ args, stdin }] = calls;
+  assert.equal(args[args.indexOf("--model") + 1], "sonnet");
+  assert.match(args[args.indexOf("--system-prompt") + 1], /predict the next message/);
+  assert.equal(args[args.indexOf("--tools") + 1], "");
+  assert.match(stdin, /Want me to delete the quarantine files\?/);
+  assert.doesNotMatch(stdin, /predict the next message/);
+});
+
+test("falls back to the default harness and model when settings are blank or unknown", async () => {
+  const models: string[] = [];
+  const harness = makeHarness({
+    settings: { harness: "gpt-web", claudeCodeModel: "  " },
+    runClaude: async (args) => {
+      models.push(args[args.indexOf("--model") + 1]);
+      return claudeResult("Run the tests");
+    },
+  });
+  const rpc = await harness.init();
+  await harness.emit("thread.idle", idleEvent("thr_default"));
+  assert.deepEqual(await rpc.suggestion({ threadId: "thr_default" }), {
+    state: "ready",
+    options: ["Run the tests"],
+  });
+  assert.deepEqual(models, ["haiku"]);
+});
+
+test("reports a Claude Code error", async () => {
+  const harness = makeHarness({
+    settings: { harness: "claude-code" },
+    runClaude: async () => claudeResult("Claude AI usage limit reached", true),
+  });
+  const rpc = await harness.init();
+  await harness.emit("thread.idle", idleEvent("thr_limit"));
+  assert.deepEqual(await rpc.suggestion({ threadId: "thr_limit" }), {
+    state: "failed",
+    error: "Claude Code failed: Claude AI usage limit reached",
+  });
+});
+
+test("reports a Claude Code crash from its stderr", async () => {
+  const harness = makeHarness({
+    settings: { harness: "claude-code" },
+    runClaude: async () => ({
+      code: 1,
+      stdout: "",
+      stderr: "Starting\nInvalid API key · Please run /login\n",
+    }),
+  });
+  const rpc = await harness.init();
+  await harness.emit("thread.idle", idleEvent("thr_login"));
+  assert.deepEqual(await rpc.suggestion({ threadId: "thr_login" }), {
+    state: "failed",
+    error: "Claude Code failed: Invalid API key · Please run /login",
+  });
+});
+
+test("names the harness in a timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const harness = makeHarness({
+    settings: { harness: "claude-code" },
+    runClaude: (_args, _stdin, signal) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  });
+  const rpc = await harness.init();
+  const idle = harness.emit("thread.idle", idleEvent("thr_slow_claude"));
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(REQUEST_TIMEOUT_MS);
+  await idle;
+  assert.deepEqual(await rpc.suggestion({ threadId: "thr_slow_claude" }), {
+    state: "failed",
+    error: "Claude Code did not answer within 120s",
+  });
 });
