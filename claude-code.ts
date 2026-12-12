@@ -46,6 +46,7 @@ export const runClaude: RunClaude = (args, stdin, signal) =>
       );
     });
     child.on("close", (code) => resolve({ code, stdout, stderr }));
+    child.stdin.on("error", () => {});
     child.stdin.end(stdin);
   });
 

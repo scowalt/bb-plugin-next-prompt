@@ -37,6 +37,17 @@ test("runClaude passes arguments and stdin and collects output", async () => {
   });
 });
 
+test("runClaude reports the exit when claude quits without reading stdin", async () => {
+  await withFakeClaude("echo login required >&2; exit 1", async () => {
+    const result = await runClaude(
+      [],
+      "x".repeat(1_000_000),
+      new AbortController().signal,
+    );
+    assert.deepEqual(result, { code: 1, stdout: "", stderr: "login required\n" });
+  });
+});
+
 test("runClaude stops the process when aborted", async () => {
   await withFakeClaude("sleep 30", async () => {
     const controller = new AbortController();
