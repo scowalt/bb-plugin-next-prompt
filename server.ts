@@ -137,7 +137,7 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
         type: "string",
         label: "Claude Code model",
         description:
-          "Model alias or id for `claude --model`, such as haiku or sonnet. Used when the harness is Claude Code.",
+          "Model alias or id for `claude --model`, such as sonnet, haiku or opus. Used when the harness is Claude Code.",
         default: DEFAULT_CLAUDE_CODE_MODEL,
       },
       opencodeGoModel: {

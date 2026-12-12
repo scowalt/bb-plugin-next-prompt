@@ -39,7 +39,7 @@ function makeHarness(options?: {
         get: async () => ({
           enabled: true,
           harness: "opencode-go",
-          claudeCodeModel: "haiku",
+          claudeCodeModel: "sonnet",
           opencodeGoModel: "glm-5.3-flash",
           count: 3,
           ...options?.settings,
@@ -405,7 +405,7 @@ test("falls back to the default harness and model when settings are blank or unk
     state: "ready",
     options: ["Run the tests"],
   });
-  assert.deepEqual(models, ["haiku"]);
+  assert.deepEqual(models, ["sonnet"]);
 });
 
 test("reports a Claude Code error", async () => {

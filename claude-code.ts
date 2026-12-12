@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { z } from "zod";
 import type { ChatMessage } from "./harness.ts";
 
-export const DEFAULT_CLAUDE_CODE_MODEL = "haiku";
+export const DEFAULT_CLAUDE_CODE_MODEL = "sonnet";
 
 export interface ProcessResult {
   code: number | null;
