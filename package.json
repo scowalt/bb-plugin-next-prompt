@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Next Prompt",
-    "description": "Suggests your next message after each agent turn, written by your Claude subscription through Claude Code, or by OpenCode Go.",
+    "description": "Suggests your next message after each agent turn, written by your Google AI subscription through Antigravity, or by your Claude subscription through Claude Code.",
     "branding": {
       "icon": "Sparkles"
     },
