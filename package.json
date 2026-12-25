@@ -32,7 +32,7 @@
     "@types/react": "^19.0.0",
     "bb-app": "^0.52.0",
     "better-sqlite3": "^13.0.0",
-    "hono": "^5.0.0",
+    "hono": "^4.11.9",
     "typescript": "^7.0.0"
   },
   "trustedDependencies": [],
