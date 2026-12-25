@@ -37,7 +37,7 @@ service.
 ```sh
 bb settings ai-services show                          # which service each task uses
 bb settings ai-services test thread-title             # write a sample title
-bb settings ai-services set thread-title next-prompt  # Antigravity only, with no fallback
+bb settings ai-services set thread-title antigravity  # Antigravity only, with no fallback
 ```
 
 This works with **Suggest next prompts** off, or with Claude Code writing them.
