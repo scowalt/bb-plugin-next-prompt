@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { z } from "zod";
 import { type ChatMessage, splitMessages } from "./harness.ts";
 import { type ProcessResult, lastLine, runProcess } from "./process.ts";
+import type { TokenUsage } from "./usage.ts";
 
 export const DEFAULT_ANTIGRAVITY_MODEL = "gemini-helium-medium";
+export const FALLBACK_ANTIGRAVITY_MODEL = "gemini-helium-medium";
 export const DEFAULT_AI_SERVICE_MODEL = "gemini-helium-low";
 const AGENT = "next-prompt";
 const DATA_DIR = join(".gemini", "antigravity-cli");
@@ -38,6 +40,10 @@ const resultEventSchema = z.object({
     status: z.string(),
     response: z.string().optional(),
     error: z.string().optional(),
+    usage: z
+      .object({ input_tokens: z.number(), output_tokens: z.number() })
+      .optional()
+      .catch(undefined),
   }),
 });
 
@@ -104,6 +110,7 @@ export async function completeWithAntigravity(
   model: string,
   messages: readonly ChatMessage[],
   signal: AbortSignal,
+  onUsage: (tokens: TokenUsage) => void = () => {},
 ): Promise<string> {
   const { system, user } = splitMessages(messages);
   const { code, stdout, stderr } = await run(
@@ -119,6 +126,12 @@ export async function completeWithAntigravity(
     .map((line) => resultEventSchema.safeParse(parseLine(line)))
     .reverse()
     .find((parsed) => parsed.success)?.data.result;
+  if (result?.usage) {
+    onUsage({
+      inputTokens: result.usage.input_tokens,
+      outputTokens: result.usage.output_tokens,
+    });
+  }
   if (result?.status === "SUCCESS") return result.response ?? "";
   const detail =
     result?.error?.trim().split("\n")[0] ||

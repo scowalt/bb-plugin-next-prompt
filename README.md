@@ -42,6 +42,20 @@ bb settings ai-services set thread-title antigravity  # Antigravity only, with n
 
 This works with **Suggest next prompts** off, or with Claude Code writing them.
 
+## Usage
+
+```sh
+bb next-prompt usage          # calls and tokens by day, task and model, for 30 days
+bb next-prompt usage --json
+```
+
+It counts what this plugin sends to Antigravity: suggestions, and thread titles
+and commit messages. A call counts when it starts, so failed calls count too.
+`agy usage` shows how much of the plan is left.
+
+A subagent's thread, one that another thread started, gets its suggestions when
+you open it and not before.
+
 ## Settings
 
 - **Suggest next prompts** — on by default.
@@ -49,9 +63,18 @@ This works with **Suggest next prompts** off, or with Claude Code writing them.
   Google AI subscription. **Claude Code** runs `claude -p` there, on your Claude
   subscription.
 - **Antigravity model** — a model id from `agy models`; default
-  `gemini-helium-medium`. On 14 real threads it answered in about 5 seconds and
-  its suggestions read as well as Sonnet's. `gemini-4-neon-medium` takes about
-  8 seconds.
+  `gemini-helium-medium`. On 42 real moments, scored blind against the message
+  that was really sent next, the larger models did no better:
+
+  | Model | Right or partly right | No suggestion | Median time | Cost against the default |
+  | --- | --- | --- | --- | --- |
+  | `gemini-helium-medium` | 21 | 0 | 6.5 s | 1× |
+  | `gemini-4-carbon-low` | 23 to 25 | 6 | 5.9 s | 1.5× |
+  | `gemini-4-neon-high` | 22 | 5 | 15.3 s | 3.9× |
+
+- **Suggestions a day with the Antigravity model** — default 200. After that
+  many, `gemini-helium-medium` writes the rest until midnight, so a busy day on
+  a costlier model can't use up your Google AI plan.
 - **Thread title and commit message model** — the `agy` model for the AI
   service above; default `gemini-helium-low`. On 12 real threads it took a
   median of 4.8 seconds and at most 7.1, on a heavily loaded machine.
