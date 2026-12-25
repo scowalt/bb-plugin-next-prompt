@@ -46,12 +46,13 @@ end of the agent's reply (up to 24,000 characters) go to the harness you
 picked:
 
 - **Antigravity**: `agy` with only this plugin's instructions and none of its
-  file, shell, browser or web tools. It keeps one built-in tool, which only
-  lists and stops background tasks. Each run gets a temporary home folder that holds a link to your `agy` sign-in, so
-  your rules, hooks and plugins stay out of the prompt and no conversation is
-  saved on the machine. That also cuts agy's own overhead from about 24,000
-  tokens a run to about 400. The prompt goes in on stdin and Google receives it
-  under your Antigravity login.
+  file, shell, browser or web tools. It keeps one built-in tool, which manages
+  background tasks but can't start one. Each run gets a temporary home folder
+  that holds a link to your `agy` sign-in, so your rules, hooks and plugins stay
+  out of the prompt and no conversation is saved on the machine. The plugin's
+  setup adds about 400 tokens to a run. A default `agy` run adds about 12,000,
+  plus your own rules and skills. The prompt goes in on stdin and Google
+  receives it under your Antigravity login.
 - **Claude Code**: `claude -p --model <model> --effort low` with no tools, no
   MCP servers, no settings files (so no CLAUDE.md or hooks) and no saved
   session. The prompt goes in on stdin and Anthropic receives it under your

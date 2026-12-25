@@ -435,18 +435,20 @@ test("moves a retired harness and a blank model to the defaults", async () => {
   assert.deepEqual(models, ["gemini-helium-medium"]);
 });
 
-test("says how to sign in when agy is signed out", async () => {
-  const harness = makeHarness({
-    runAgy: async () => agyError("authentication failed or timed out"),
+for (const [id, error] of [
+  ["thr_signed_out", "authentication failed or timed out"],
+  ["thr_rejected", 'Eligibility check failed: oauth2: "invalid_grant" "Bad Request"'],
+]) {
+  test(`says how to sign in after: ${error}`, async () => {
+    const harness = makeHarness({ runAgy: async () => agyError(error) });
+    const rpc = await harness.init();
+    await harness.emit("thread.idle", idleEvent(id));
+    assert.deepEqual(await rpc.suggestion({ threadId: id }), {
+      state: "failed",
+      error: `Antigravity failed: ${error}. Run \`agy login\` on the bb server`,
+    });
   });
-  const rpc = await harness.init();
-  await harness.emit("thread.idle", idleEvent("thr_signed_out"));
-  assert.deepEqual(await rpc.suggestion({ threadId: "thr_signed_out" }), {
-    state: "failed",
-    error:
-      "Antigravity failed: authentication failed or timed out. Run `agy login` on the bb server",
-  });
-});
+}
 
 test("reports an Antigravity failure that printed no result", async () => {
   const harness = makeHarness({
