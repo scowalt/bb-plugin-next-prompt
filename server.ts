@@ -191,7 +191,7 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
     });
 
     const usage = await openUsageLog(bb.storage.kv, (error) => {
-      bb.log.warn(`storing usage failed: ${errorMessage(error)}`);
+      bb.log.warn(`usage count: ${errorMessage(error)}`);
     });
     const inFlight = new Map<string, Job>();
 
@@ -371,7 +371,10 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
     bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
       await forget(thread.id);
       if (thread.visibility === "hidden" || lastAssistantText === null) return;
-      if (thread.parentThreadId !== null) return;
+      if (thread.parentThreadId !== null) {
+        changed(thread.id);
+        return;
+      }
       if (!(await settings.get()).enabled) return;
       await generate(thread.id, {
         title: thread.title ?? thread.titleFallback,

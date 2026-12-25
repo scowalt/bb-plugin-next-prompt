@@ -631,6 +631,9 @@ test("writes a subagent's suggestions only once its thread is opened", async () 
     thread: { ...event.thread, parentThreadId: "thr_parent" },
   });
   assert.equal(harness.getAgyCount(), 0);
+  assert.deepEqual(harness.published, [
+    { signal: "suggestion-changed", payload: { threadId: "thr_child" } },
+  ]);
   assert.equal((await rpc.suggestion({ threadId: "thr_child" })).state, "pending");
   await settle();
   assert.deepEqual(await rpc.suggestion({ threadId: "thr_child" }), READY);
@@ -697,4 +700,21 @@ test("reports calls and tokens by task and model", async () => {
   );
   assert.equal((await harness.runCli(["usage"])).stdout?.split("\n").length, 3);
   assert.equal((await harness.runCli(["nope"])).exitCode, 1);
+});
+
+test("loads and starts counting again when the stored usage is damaged", async () => {
+  for (const damage of ["wrong shape", new Error("Unexpected token in JSON")]) {
+    const kv = new Map<string, unknown>([["usage", damage]]);
+    const get = kv.get.bind(kv);
+    kv.get = (key) => {
+      const value = get(key);
+      if (value instanceof Error) throw value;
+      return value;
+    };
+    const harness = makeHarness({ kv });
+    await harness.init();
+    await harness.emit("thread.idle", idleEvent("thr_1"));
+    const { stdout } = await harness.runCli(["usage", "--json"]);
+    assert.equal(JSON.parse(stdout ?? "")[0].calls, 1);
+  }
 });

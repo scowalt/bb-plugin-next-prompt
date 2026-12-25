@@ -44,10 +44,13 @@ export async function openUsageLog(
   onError: (error: unknown) => void,
   now: () => number = Date.now,
 ): Promise<UsageLog> {
-  const stored = z
-    .array(entrySchema)
-    .safeParse(await kv.get<unknown>(STORAGE_KEY));
-  let entries: UsageEntry[] = stored.success ? stored.data : [];
+  let entries: UsageEntry[] = [];
+  try {
+    const stored = await kv.get<unknown>(STORAGE_KEY);
+    if (stored !== undefined) entries = z.array(entrySchema).parse(stored);
+  } catch (error) {
+    onError(error);
+  }
   let saving = Promise.resolve();
 
   function save(): Promise<void> {
