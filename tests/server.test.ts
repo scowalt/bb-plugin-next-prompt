@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { BbPluginApi, PluginAiServiceDeclaration } from "@get-bb/plugin-sdk";
 import type { AgyRequest } from "../antigravity.ts";
 import type { SuggestionView } from "../contract.ts";
 import type { ProcessResult } from "../process.ts";
@@ -39,6 +39,7 @@ function makeHarness(options?: {
   runAgy?: (request: AgyRequest, signal: AbortSignal) => Promise<ProcessResult>;
   settings?: Record<string, unknown>;
   runClaude?: (args: readonly string[], stdin: string, signal: AbortSignal) => Promise<ProcessResult>;
+  signedIn?: boolean;
   threadsGet?: () => Promise<unknown>;
 }) {
   const kv = options?.kv ?? new Map<string, unknown>();
@@ -49,6 +50,7 @@ function makeHarness(options?: {
     retry: (args: { threadId: string }) => Promise<SuggestionView>;
     dismiss: (args: { threadId: string }) => Promise<{ ok: true }>;
   } | null = null;
+  const aiServices: PluginAiServiceDeclaration[] = [];
   let agyCount = 0;
 
   const bb = {
@@ -58,6 +60,7 @@ function makeHarness(options?: {
           enabled: true,
           harness: "antigravity",
           antigravityModel: "gemini-helium-medium",
+          aiServiceModel: "gemini-helium-low",
           claudeCodeModel: "sonnet",
           count: 3,
           ...options?.settings,
@@ -112,6 +115,12 @@ function makeHarness(options?: {
         }),
       },
     },
+    experimental_aiServices: {
+      register: (service: PluginAiServiceDeclaration) => {
+        aiServices.push(service);
+        return { dispose: () => {} };
+      },
+    },
     log: {
       info: () => {},
       warn: () => {},
@@ -132,6 +141,7 @@ function makeHarness(options?: {
         if (!options?.runClaude) throw new Error("unexpected Claude Code call");
         return options.runClaude(args, stdin, signal);
       },
+      hasAgySignIn: async () => options?.signedIn ?? true,
     })(bb);
     assert.ok(rpcHandlers, "rpc handlers should be registered");
     return rpcHandlers;
@@ -148,6 +158,7 @@ function makeHarness(options?: {
     published,
     init,
     emit,
+    aiServices,
     getAgyCount: () => agyCount,
   };
 }
@@ -509,5 +520,76 @@ test("names the harness in a timeout", async (t) => {
   assert.deepEqual(await rpc.suggestion({ threadId: "thr_slow_claude" }), {
     state: "failed",
     error: "Claude Code did not answer within 120s",
+  });
+});
+
+const TITLE_PROMPT = "You create concise titles for coding tasks.\n\nTask:\nFix the login test";
+
+async function antigravityService(options: Parameters<typeof makeHarness>[0]) {
+  const harness = makeHarness(options);
+  await harness.init();
+  const service = harness.aiServices.find(({ id }) => id === "antigravity");
+  assert.ok(service?.complete && service.status);
+  return { complete: service.complete, status: service.status };
+}
+
+test("answers bb's title prompt with Antigravity and the title model", async () => {
+  let asked: AgyRequest | undefined;
+  const { complete } = await antigravityService({
+    settings: { antigravityModel: "gemini-4-neon-medium", aiServiceModel: "gemini-helium-low" },
+    runAgy: async (request) => {
+      asked = request;
+      return agyResult("Fix the login test\n");
+    },
+  });
+  const { signal } = new AbortController();
+  assert.equal((await complete(TITLE_PROMPT, { signal })).trim(), "Fix the login test");
+  assert.equal(asked?.model, "gemini-helium-low");
+  assert.deepEqual(JSON.parse(asked?.stdin ?? ""), {
+    event: "user",
+    message: { content: TITLE_PROMPT },
+  });
+});
+
+test("falls back to the default title model when the setting is blank", async () => {
+  let model: string | undefined;
+  const { complete } = await antigravityService({
+    settings: { aiServiceModel: "  " },
+    runAgy: async (request) => {
+      model = request.model;
+      return agyResult("Title");
+    },
+  });
+  await complete(TITLE_PROMPT, { signal: new AbortController().signal });
+  assert.equal(model, "gemini-helium-low");
+});
+
+test("fails the title when Antigravity fails, so bb can try its next AI service", async () => {
+  const { complete } = await antigravityService({
+    runAgy: async () => agyError("quota exceeded"),
+  });
+  await assert.rejects(async () => complete(TITLE_PROMPT, { signal: new AbortController().signal }), {
+    message: "Antigravity failed: quota exceeded",
+  });
+});
+
+test("stops agy when bb gives up on the title", async () => {
+  const controller = new AbortController();
+  const { complete } = await antigravityService({
+    runAgy: (_request, signal) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  });
+  const running = Promise.resolve(complete(TITLE_PROMPT, { signal: controller.signal }));
+  setTimeout(() => controller.abort(new Error("8 seconds are up")), 10);
+  await assert.rejects(running, { message: "8 seconds are up" });
+});
+
+test("is ready to write titles only while agy is signed in", async () => {
+  assert.deepEqual(await (await antigravityService({ signedIn: true })).status(), { ready: true });
+  assert.deepEqual(await (await antigravityService({ signedIn: false })).status(), {
+    ready: false,
+    message: "Not signed in: run `agy login` on the bb server",
   });
 });

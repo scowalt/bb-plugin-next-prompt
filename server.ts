@@ -1,9 +1,12 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
+  DEFAULT_AI_SERVICE_MODEL,
   DEFAULT_ANTIGRAVITY_MODEL,
+  type HasAgySignIn,
   type RunAgy,
   completeWithAntigravity,
+  hasAgySignIn,
   runAgy,
 } from "./antigravity.ts";
 import { type SuggestionView, rpcContract } from "./contract.ts";
@@ -30,6 +33,8 @@ import {
 } from "./suggest.ts";
 
 export const REQUEST_TIMEOUT_MS = 120_000;
+const AI_SERVICE_SYSTEM_PROMPT =
+  "Reply to the message. Reply with only what it asks for.";
 const TIMED_OUT = Symbol("timed out");
 const RECENT_USER_MESSAGES = 10;
 const SIGNAL = "suggestion-changed";
@@ -84,9 +89,10 @@ function storedView(stored: Stored): SuggestionView {
 export interface PluginDeps {
   runAgy: RunAgy;
   runClaude: RunClaude;
+  hasAgySignIn: HasAgySignIn;
 }
 
-const defaultDeps: PluginDeps = { runAgy, runClaude };
+const defaultDeps: PluginDeps = { runAgy, runClaude, hasAgySignIn };
 
 interface Backend {
   harness: Harness;
@@ -135,6 +141,13 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
         description:
           "Model id from `agy models`, such as gemini-helium-medium or gemini-4-neon-medium. Used when the harness is Antigravity.",
         default: DEFAULT_ANTIGRAVITY_MODEL,
+      },
+      aiServiceModel: {
+        type: "string",
+        label: "Thread title and commit message model",
+        description:
+          "Model id from `agy models` that the Antigravity AI service uses for bb's thread titles and commit messages. bb allows 8 seconds for each, so pick a fast one.",
+        default: DEFAULT_AI_SERVICE_MODEL,
       },
       claudeCodeModel: {
         type: "string",
@@ -344,6 +357,31 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
         } satisfies Stored);
         changed(threadId);
         return { ok: true as const };
+      },
+    });
+
+    bb.experimental_aiServices.register({
+      id: "antigravity",
+      displayName: "Antigravity",
+      async complete(prompt, { signal }) {
+        const { aiServiceModel } = await settings.get();
+        return completeWithAntigravity(
+          deps.runAgy,
+          aiServiceModel.trim() || DEFAULT_AI_SERVICE_MODEL,
+          [
+            { role: "system", content: AI_SERVICE_SYSTEM_PROMPT },
+            { role: "user", content: prompt },
+          ],
+          signal,
+        );
+      },
+      async status() {
+        return (await deps.hasAgySignIn())
+          ? { ready: true }
+          : {
+              ready: false,
+              message: "Not signed in: run `agy login` on the bb server",
+            };
       },
     });
 
