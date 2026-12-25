@@ -80,7 +80,12 @@ tag or version bump to do by hand.
 The tagged commit sits on top of the `main` commit and sets the version in
 `package.json`, so the version on `main` stays behind the latest tag. To
 release a minor or major version, set a version above the latest tag in
-`package.json` in your pull request.
+`package.json` in your pull request. It must be plain `X.Y.Z`; the `check` job
+refuses prereleases.
+
+A job releases only what `main` holds when it runs. If a newer commit changed
+what ships, that commit's run releases both, so nothing is released while the
+newest shipping commit fails its checks.
 
 A `^0.x.y` install range admits patches only, so after a minor bump each
 install needs `bb plugin update next-prompt --range '^<version>'`.
