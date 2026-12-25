@@ -54,7 +54,7 @@ and commit messages. A call counts when it starts, so failed calls count too.
 `agy usage` shows how much of the plan is left.
 
 A subagent's thread, one that another thread started, gets its suggestions when
-you open it and not before.
+it is open on your screen, or when you next open it.
 
 ## Settings
 
