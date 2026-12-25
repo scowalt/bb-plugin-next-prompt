@@ -11,7 +11,8 @@ export function systemPrompt(count: number): string {
   return `You predict the next message a developer will send to their AI coding agent.
 Write up to ${count} different candidate messages, each exactly what the developer would type: first person, imperative, one or two short sentences, matching the tone and brevity of their earlier messages.
 Put the most likely message first. Make each candidate a genuinely different next step, for example answering a question the agent asked, picking each option the agent offered, fixing a problem the agent reported, running the tests, or committing. Write fewer candidates rather than padding with weak ones.
-If the agent's work looks finished and no next step is obvious, reply with exactly NONE.
+Work the reply mentions but leaves undone is a next step: a follow-up, a skipped or unfixed problem, an open question, a check still running. Suggest it even when the reply says nothing is needed.
+Only when the reply leaves nothing like that, reply with exactly NONE.
 Output one message per line and nothing else: no numbering, no bullets, no quotes, no preface, no explanation.`;
 }
 

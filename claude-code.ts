@@ -1,14 +1,8 @@
-import { spawn } from "node:child_process";
 import { z } from "zod";
-import type { ChatMessage } from "./harness.ts";
+import { type ChatMessage, splitMessages } from "./harness.ts";
+import { type ProcessResult, lastLine, runProcess } from "./process.ts";
 
 export const DEFAULT_CLAUDE_CODE_MODEL = "sonnet";
-
-export interface ProcessResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-}
 
 export type RunClaude = (
   args: readonly string[],
@@ -23,31 +17,13 @@ const resultSchema = z.object({
 });
 
 export const runClaude: RunClaude = (args, stdin, signal) =>
-  new Promise((resolve, reject) => {
-    const child = spawn("claude", args, {
-      signal,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-      stderr += chunk;
-    });
-    child.on("error", (error: NodeJS.ErrnoException) => {
-      reject(
-        error.code === "ENOENT"
-          ? new Error(
-              "Claude Code is not installed on the bb server: install `claude` and sign in to your subscription",
-            )
-          : error,
-      );
-    });
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
-    child.stdin.on("error", () => {});
-    child.stdin.end(stdin);
+  runProcess({
+    command: "claude",
+    args,
+    stdin,
+    signal,
+    missing:
+      "Claude Code is not installed on the bb server: install `claude` and sign in to your subscription",
   });
 
 export function claudeArgs(model: string, systemPrompt: string): string[] {
@@ -71,24 +47,13 @@ export function claudeArgs(model: string, systemPrompt: string): string[] {
   ];
 }
 
-function lastLine(text: string): string {
-  return text.trim().split("\n").at(-1)?.slice(0, 300) ?? "";
-}
-
 export async function completeWithClaudeCode(
   run: RunClaude,
   model: string,
   messages: readonly ChatMessage[],
   signal: AbortSignal,
 ): Promise<string> {
-  const system = messages
-    .filter((message) => message.role === "system")
-    .map((message) => message.content)
-    .join("\n\n");
-  const user = messages
-    .filter((message) => message.role === "user")
-    .map((message) => message.content)
-    .join("\n\n");
+  const { system, user } = splitMessages(messages);
   const { code, stdout, stderr } = await run(
     claudeArgs(model, system),
     user,

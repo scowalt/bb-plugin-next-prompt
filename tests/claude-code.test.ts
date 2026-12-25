@@ -1,29 +1,10 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { runClaude } from "../claude-code.ts";
-
-async function withFakeClaude(
-  script: string,
-  body: () => Promise<void>,
-): Promise<void> {
-  const dir = await mkdtemp(join(tmpdir(), "fake-claude-"));
-  const path = process.env.PATH;
-  try {
-    await writeFile(join(dir, "claude"), `#!/bin/sh\n${script}\n`);
-    await chmod(join(dir, "claude"), 0o755);
-    process.env.PATH = `${dir}:${path}`;
-    await body();
-  } finally {
-    process.env.PATH = path;
-    await rm(dir, { recursive: true, force: true });
-  }
-}
+import { withFakeCommand } from "./fake-command.ts";
 
 test("runClaude passes arguments and stdin and collects output", async () => {
-  await withFakeClaude('echo "$2"; cat; echo oops >&2; exit 3', async () => {
+  await withFakeCommand("claude", 'echo "$2"; cat; echo oops >&2; exit 3', async () => {
     const result = await runClaude(
       ["--model", "haiku"],
       "the prompt",
@@ -38,7 +19,7 @@ test("runClaude passes arguments and stdin and collects output", async () => {
 });
 
 test("runClaude reports the exit when claude quits without reading stdin", async () => {
-  await withFakeClaude("echo login required >&2; exit 1", async () => {
+  await withFakeCommand("claude", "echo login required >&2; exit 1", async () => {
     const result = await runClaude(
       [],
       "x".repeat(1_000_000),
@@ -49,7 +30,7 @@ test("runClaude reports the exit when claude quits without reading stdin", async
 });
 
 test("runClaude stops the process when aborted", async () => {
-  await withFakeClaude("sleep 30", async () => {
+  await withFakeCommand("claude", "sleep 30", async () => {
     const controller = new AbortController();
     const running = runClaude([], "", controller.signal);
     controller.abort();
