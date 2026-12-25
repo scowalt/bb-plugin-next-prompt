@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { BbPluginApi, PluginAiServiceDeclaration } from "@get-bb/plugin-sdk";
+import type {
+  BbPluginApi,
+  PluginAiServiceDeclaration,
+  PluginCliRegistration,
+} from "@get-bb/plugin-sdk";
 import type { AgyRequest } from "../antigravity.ts";
 import type { SuggestionView } from "../contract.ts";
 import type { ProcessResult } from "../process.ts";
@@ -10,7 +14,14 @@ const agyResult = (response: string): ProcessResult => ({
   code: 0,
   stdout: [
     { event: "init", conversation_id: "c1" },
-    { event: "result", result: { status: "SUCCESS", response } },
+    {
+      event: "result",
+      result: {
+        status: "SUCCESS",
+        response,
+        usage: { input_tokens: 2000, output_tokens: 50, total_tokens: 2050 },
+      },
+    },
   ]
     .map((event) => `${JSON.stringify(event)}\n`)
     .join(""),
@@ -51,6 +62,7 @@ function makeHarness(options?: {
     dismiss: (args: { threadId: string }) => Promise<{ ok: true }>;
   } | null = null;
   const aiServices: PluginAiServiceDeclaration[] = [];
+  let cli: PluginCliRegistration | null = null;
   let agyCount = 0;
 
   const bb = {
@@ -60,6 +72,7 @@ function makeHarness(options?: {
           enabled: true,
           harness: "antigravity",
           antigravityModel: "gemini-helium-medium",
+          antigravityDailyLimit: 300,
           aiServiceModel: "gemini-helium-low",
           claudeCodeModel: "sonnet",
           count: 3,
@@ -121,6 +134,11 @@ function makeHarness(options?: {
         return { dispose: () => {} };
       },
     },
+    cli: {
+      register: (registration: PluginCliRegistration) => {
+        cli = registration;
+      },
+    },
     log: {
       info: () => {},
       warn: () => {},
@@ -159,6 +177,10 @@ function makeHarness(options?: {
     init,
     emit,
     aiServices,
+    runCli: async (argv: string[]) => {
+      assert.ok(cli, "the CLI should be registered");
+      return cli.run(argv, {});
+    },
     getAgyCount: () => agyCount,
   };
 }
@@ -169,7 +191,13 @@ const READY: SuggestionView = {
 };
 
 const idleEvent = (id: string, lastAssistantText = "All done. Want me to delete the quarantine files?") => ({
-  thread: { id, visibility: "visible", title: "Fix bug", titleFallback: null },
+  thread: {
+    id,
+    parentThreadId: null as string | null,
+    visibility: "visible",
+    title: "Fix bug",
+    titleFallback: null,
+  },
   lastAssistantText,
 });
 
@@ -592,4 +620,101 @@ test("is ready to write titles only while agy is signed in", async () => {
     ready: false,
     message: "Not signed in: run `agy login` on the bb server",
   });
+});
+
+test("writes a subagent's suggestions only once its thread is opened", async () => {
+  const harness = makeHarness();
+  const rpc = await harness.init();
+  const event = idleEvent("thr_child");
+  await harness.emit("thread.idle", {
+    ...event,
+    thread: { ...event.thread, parentThreadId: "thr_parent" },
+  });
+  assert.equal(harness.getAgyCount(), 0);
+  assert.deepEqual(harness.published, [
+    { signal: "suggestion-changed", payload: { threadId: "thr_child" } },
+  ]);
+  assert.equal((await rpc.suggestion({ threadId: "thr_child" })).state, "pending");
+  await settle();
+  assert.deepEqual(await rpc.suggestion({ threadId: "thr_child" }), READY);
+});
+
+test("switches to the fallback model for the rest of a day over the limit", async () => {
+  const models: string[] = [];
+  const harness = makeHarness({
+    settings: { antigravityModel: "gemini-4-neon-medium", antigravityDailyLimit: 2 },
+    runAgy: async ({ model }) => {
+      models.push(model);
+      return agyResult("Run the tests");
+    },
+  });
+  await harness.init();
+  await Promise.all(
+    ["thr_1", "thr_2", "thr_3"].map((id) => harness.emit("thread.idle", idleEvent(id))),
+  );
+  assert.deepEqual(models, [
+    "gemini-4-neon-medium",
+    "gemini-4-neon-medium",
+    "gemini-helium-medium",
+  ]);
+});
+
+test("keeps the day's count across a plugin reload", async () => {
+  const kv = new Map<string, unknown>();
+  const models: string[] = [];
+  const options = {
+    kv,
+    settings: { antigravityModel: "gemini-4-neon-medium", antigravityDailyLimit: 1 },
+    runAgy: async ({ model }: AgyRequest) => {
+      models.push(model);
+      return agyResult("Run the tests");
+    },
+  };
+  for (const id of ["thr_1", "thr_2"]) {
+    const harness = makeHarness(options);
+    await harness.init();
+    await harness.emit("thread.idle", idleEvent(id));
+  }
+  assert.deepEqual(models, ["gemini-4-neon-medium", "gemini-helium-medium"]);
+});
+
+test("reports calls and tokens by task and model", async () => {
+  const harness = makeHarness();
+  await harness.init();
+  assert.deepEqual(await harness.runCli(["usage"]), {
+    exitCode: 0,
+    stdout: "No Antigravity calls counted yet.",
+  });
+  await harness.emit("thread.idle", idleEvent("thr_1"));
+  await harness.emit("thread.idle", idleEvent("thr_2"));
+  const [service] = harness.aiServices;
+  assert.ok(service?.complete);
+  await service.complete(TITLE_PROMPT, { signal: new AbortController().signal });
+  const { stdout } = await harness.runCli(["usage", "--json"]);
+  assert.deepEqual(
+    JSON.parse(stdout ?? "").map(({ day: _day, ...entry }: { day: string }) => entry),
+    [
+      { task: "next-prompt", model: "gemini-helium-medium", calls: 2, inputTokens: 4000, outputTokens: 100 },
+      { task: "title-or-commit", model: "gemini-helium-low", calls: 1, inputTokens: 2000, outputTokens: 50 },
+    ],
+  );
+  assert.equal((await harness.runCli(["usage"])).stdout?.split("\n").length, 3);
+  assert.equal((await harness.runCli(["nope"])).exitCode, 1);
+});
+
+test("loads and starts counting again when the stored usage is damaged", async () => {
+  for (const damage of ["wrong shape", new Error("Unexpected token in JSON")]) {
+    const kv = new Map<string, unknown>([["usage", damage]]);
+    const get = kv.get.bind(kv);
+    kv.get = (key) => {
+      const value = get(key);
+      if (value instanceof Error) throw value;
+      return value;
+    };
+    const harness = makeHarness({ kv });
+    await harness.init();
+    await harness.emit("thread.idle", idleEvent("thr_1"));
+    const { stdout } = await harness.runCli(["usage", "--json"]);
+    assert.equal(JSON.parse(stdout ?? "")[0].calls, 1);
+  }
 });

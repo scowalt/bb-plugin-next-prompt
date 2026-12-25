@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   DEFAULT_AI_SERVICE_MODEL,
   DEFAULT_ANTIGRAVITY_MODEL,
+  FALLBACK_ANTIGRAVITY_MODEL,
   type HasAgySignIn,
   type RunAgy,
   completeWithAntigravity,
@@ -31,8 +32,10 @@ import {
   entryText,
   parseSuggestions,
 } from "./suggest.ts";
+import { type UsageLog, openUsageLog, usageTable } from "./usage.ts";
 
 export const REQUEST_TIMEOUT_MS = 120_000;
+export const DEFAULT_ANTIGRAVITY_DAILY_LIMIT = 200;
 const AI_SERVICE_SYSTEM_PROMPT =
   "Reply to the message. Reply with only what it asks for.";
 const TIMED_OUT = Symbol("timed out");
@@ -94,24 +97,39 @@ export interface PluginDeps {
 
 const defaultDeps: PluginDeps = { runAgy, runClaude, hasAgySignIn };
 
-interface Backend {
-  harness: Harness;
-  model: string;
-}
+type Backend =
+  | { harness: "claude-code"; model: string }
+  | { harness: "antigravity"; model: string; dailyLimit: number };
 
 function complete(
   deps: PluginDeps,
-  { harness, model }: Backend,
+  usage: UsageLog,
+  backend: Backend,
   messages: readonly ChatMessage[],
   signal: AbortSignal,
 ): Promise<string> {
-  switch (harness) {
-    case "antigravity":
-      return completeWithAntigravity(deps.runAgy, model, messages, signal);
+  switch (backend.harness) {
+    case "antigravity": {
+      const spent =
+        usage.callsToday("next-prompt", backend.model) >= backend.dailyLimit;
+      const model = spent ? FALLBACK_ANTIGRAVITY_MODEL : backend.model;
+      return completeWithAntigravity(
+        deps.runAgy,
+        model,
+        messages,
+        signal,
+        usage.start("next-prompt", model),
+      );
+    }
     case "claude-code":
-      return completeWithClaudeCode(deps.runClaude, model, messages, signal);
+      return completeWithClaudeCode(
+        deps.runClaude,
+        backend.model,
+        messages,
+        signal,
+      );
     default: {
-      const _exhaustive: never = harness;
+      const _exhaustive: never = backend;
       return _exhaustive;
     }
   }
@@ -142,6 +160,13 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
           "Model id from `agy models`, such as gemini-helium-medium or gemini-4-neon-medium. Used when the harness is Antigravity.",
         default: DEFAULT_ANTIGRAVITY_MODEL,
       },
+      antigravityDailyLimit: {
+        type: "number",
+        label: "Suggestions a day with the Antigravity model",
+        description: `After this many in a day, ${FALLBACK_ANTIGRAVITY_MODEL} writes the rest until midnight, so a busy day can't use up your Google AI plan. \`bb next-prompt usage\` shows the count.`,
+        default: DEFAULT_ANTIGRAVITY_DAILY_LIMIT,
+        experimental_schema: z.number().int().min(1),
+      },
       aiServiceModel: {
         type: "string",
         label: "Thread title and commit message model",
@@ -165,6 +190,9 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
       },
     });
 
+    const usage = await openUsageLog(bb.storage.kv, (error) => {
+      bb.log.warn(`usage count: ${errorMessage(error)}`);
+    });
     const inFlight = new Map<string, Job>();
 
     function changed(threadId: string) {
@@ -208,11 +236,17 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
     async function backendFromSettings(): Promise<Backend> {
       const config = await settings.get();
       const harness = isHarness(config.harness) ? config.harness : DEFAULT_HARNESS;
-      const model =
-        harness === "claude-code"
-          ? config.claudeCodeModel.trim() || DEFAULT_CLAUDE_CODE_MODEL
-          : config.antigravityModel.trim() || DEFAULT_ANTIGRAVITY_MODEL;
-      return { harness, model };
+      if (harness === "claude-code") {
+        return {
+          harness,
+          model: config.claudeCodeModel.trim() || DEFAULT_CLAUDE_CODE_MODEL,
+        };
+      }
+      return {
+        harness,
+        model: config.antigravityModel.trim() || DEFAULT_ANTIGRAVITY_MODEL,
+        dailyLimit: config.antigravityDailyLimit,
+      };
     }
 
     async function write(
@@ -224,6 +258,7 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
       const config = await settings.get();
       const raw = await complete(
         deps,
+        usage,
         backend,
         buildMessages({
           title: turn.title,
@@ -336,6 +371,10 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
     bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
       await forget(thread.id);
       if (thread.visibility === "hidden" || lastAssistantText === null) return;
+      if (thread.parentThreadId !== null) {
+        changed(thread.id);
+        return;
+      }
       if (!(await settings.get()).enabled) return;
       await generate(thread.id, {
         title: thread.title ?? thread.titleFallback,
@@ -365,14 +404,16 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
       displayName: "Antigravity",
       async complete(prompt, { signal }) {
         const { aiServiceModel } = await settings.get();
+        const model = aiServiceModel.trim() || DEFAULT_AI_SERVICE_MODEL;
         return completeWithAntigravity(
           deps.runAgy,
-          aiServiceModel.trim() || DEFAULT_AI_SERVICE_MODEL,
+          model,
           [
             { role: "system", content: AI_SERVICE_SYSTEM_PROMPT },
             { role: "user", content: prompt },
           ],
           signal,
+          usage.start("title-or-commit", model),
         );
       },
       async status() {
@@ -382,6 +423,34 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
               ready: false,
               message: "Not signed in: run `agy login` on the bb server",
             };
+      },
+    });
+
+    bb.cli.register({
+      name: "next-prompt",
+      summary: "See how many Antigravity calls and tokens this plugin used",
+      commands: [
+        {
+          name: "usage",
+          summary: "Calls and tokens by day, task and model for the last 30 days",
+          usage: "bb next-prompt usage [--json]",
+        },
+      ],
+      async run(argv) {
+        const [command, ...flags] = argv;
+        if (command !== "usage" || flags.some((flag) => flag !== "--json")) {
+          return {
+            exitCode: command === undefined || command === "help" ? 0 : 1,
+            stdout: "Usage: bb next-prompt usage [--json]",
+          };
+        }
+        const entries = usage.entries();
+        return {
+          exitCode: 0,
+          stdout: flags.includes("--json")
+            ? JSON.stringify(entries)
+            : usageTable(entries),
+        };
       },
     });
 
