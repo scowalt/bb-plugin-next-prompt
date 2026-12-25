@@ -1,5 +1,11 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import {
+  DEFAULT_ANTIGRAVITY_MODEL,
+  type RunAgy,
+  completeWithAntigravity,
+  runAgy,
+} from "./antigravity.ts";
 import { type SuggestionView, rpcContract } from "./contract.ts";
 import {
   DEFAULT_CLAUDE_CODE_MODEL,
@@ -15,11 +21,6 @@ import {
   type Harness,
   isHarness,
 } from "./harness.ts";
-import {
-  DEFAULT_OPENCODE_GO_MODEL,
-  completeWithOpencodeGo,
-  readOpencodeGoKey,
-} from "./opencode-go.ts";
 import {
   DEFAULT_SUGGESTION_COUNT,
   MAX_SUGGESTION_COUNT,
@@ -81,16 +82,11 @@ function storedView(stored: Stored): SuggestionView {
 }
 
 export interface PluginDeps {
-  fetch: typeof fetch;
-  readKey: () => Promise<string>;
+  runAgy: RunAgy;
   runClaude: RunClaude;
 }
 
-const defaultDeps: PluginDeps = {
-  fetch: globalThis.fetch,
-  readKey: () => readOpencodeGoKey(),
-  runClaude,
-};
+const defaultDeps: PluginDeps = { runAgy, runClaude };
 
 interface Backend {
   harness: Harness;
@@ -104,10 +100,10 @@ function complete(
   signal: AbortSignal,
 ): Promise<string> {
   switch (harness) {
+    case "antigravity":
+      return completeWithAntigravity(deps.runAgy, model, messages, signal);
     case "claude-code":
       return completeWithClaudeCode(deps.runClaude, model, messages, signal);
-    case "opencode-go":
-      return completeWithOpencodeGo(deps, model, messages, signal);
     default: {
       const _exhaustive: never = harness;
       return _exhaustive;
@@ -128,10 +124,17 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
         type: "select",
         label: "Harness",
         description:
-          "Where suggestions are written: Claude Code uses your Claude subscription, OpenCode Go your OpenCode Go key.",
+          "Where suggestions are written: Antigravity uses your Google AI subscription, Claude Code your Claude subscription.",
         options: [...HARNESSES],
         experimental_optionLabels: HARNESS_LABELS,
         default: DEFAULT_HARNESS,
+      },
+      antigravityModel: {
+        type: "string",
+        label: "Antigravity model",
+        description:
+          "Model id from `agy models`, such as gemini-helium-medium or gemini-4-neon-medium. Used when the harness is Antigravity.",
+        default: DEFAULT_ANTIGRAVITY_MODEL,
       },
       claudeCodeModel: {
         type: "string",
@@ -139,13 +142,6 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
         description:
           "Model alias or id for `claude --model`, such as sonnet, haiku or opus. Used when the harness is Claude Code.",
         default: DEFAULT_CLAUDE_CODE_MODEL,
-      },
-      opencodeGoModel: {
-        type: "string",
-        label: "OpenCode Go model",
-        description:
-          "OpenCode Go model id, such as glm-5.3-flash or deepseek-v4.1-flash. Used when the harness is OpenCode Go.",
-        default: DEFAULT_OPENCODE_GO_MODEL,
       },
       count: {
         type: "number",
@@ -202,7 +198,7 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
       const model =
         harness === "claude-code"
           ? config.claudeCodeModel.trim() || DEFAULT_CLAUDE_CODE_MODEL
-          : config.opencodeGoModel.trim() || DEFAULT_OPENCODE_GO_MODEL;
+          : config.antigravityModel.trim() || DEFAULT_ANTIGRAVITY_MODEL;
       return { harness, model };
     }
 

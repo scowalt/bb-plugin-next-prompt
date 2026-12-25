@@ -1,4 +1,4 @@
-Suggests your next message after each agent turn, written by your Claude subscription through Claude Code, or by OpenCode Go.
+Suggests your next message after each agent turn, written by your Google AI subscription through Antigravity, or by your Claude subscription through Claude Code.
 
 ## What you get
 
@@ -7,4 +7,4 @@ Suggests your next message after each agent turn, written by your Claude subscri
 
 ## What it sends where
 
-The thread title, your last 10 messages and the end of the agent's latest reply go to the harness you pick in settings: `claude -p` on the server machine, signed in to your Claude subscription (default model Sonnet), or OpenCode Go with the key `opencode auth login` stored there.
+The thread title, your last 10 messages and the end of the agent's latest reply go to the harness you pick in settings: `agy` on the server machine, signed in to your Google account (default model Gemini Helium), or `claude -p` there, signed in to your Claude subscription (default model Sonnet).

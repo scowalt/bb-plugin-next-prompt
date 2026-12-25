@@ -1,9 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { ProcessResult } from "../claude-code.ts";
+import type { AgyRequest } from "../antigravity.ts";
 import type { SuggestionView } from "../contract.ts";
+import type { ProcessResult } from "../process.ts";
 import { REQUEST_TIMEOUT_MS, createPlugin } from "../server.ts";
+
+const agyResult = (response: string): ProcessResult => ({
+  code: 0,
+  stdout: [
+    { event: "init", conversation_id: "c1" },
+    { event: "result", result: { status: "SUCCESS", response } },
+  ]
+    .map((event) => `${JSON.stringify(event)}\n`)
+    .join(""),
+  stderr: "",
+});
+
+const agyError = (error: string): ProcessResult => ({
+  code: 1,
+  stdout: `${JSON.stringify({ event: "result", result: { status: "ERROR", response: "", error } })}\n`,
+  stderr: `error: ${error}\n`,
+});
 
 function makeHarness(options?: {
   kv?: Map<string, unknown>;
@@ -18,7 +36,7 @@ function makeHarness(options?: {
   };
   output?: string | null;
   completionText?: string;
-  fetch?: typeof fetch;
+  runAgy?: (request: AgyRequest, signal: AbortSignal) => Promise<ProcessResult>;
   settings?: Record<string, unknown>;
   runClaude?: (args: readonly string[], stdin: string, signal: AbortSignal) => Promise<ProcessResult>;
   threadsGet?: () => Promise<unknown>;
@@ -31,16 +49,16 @@ function makeHarness(options?: {
     retry: (args: { threadId: string }) => Promise<SuggestionView>;
     dismiss: (args: { threadId: string }) => Promise<{ ok: true }>;
   } | null = null;
-  let fetchCount = 0;
+  let agyCount = 0;
 
   const bb = {
     settings: {
       define: () => ({
         get: async () => ({
           enabled: true,
-          harness: "opencode-go",
+          harness: "antigravity",
+          antigravityModel: "gemini-helium-medium",
           claudeCodeModel: "sonnet",
-          opencodeGoModel: "glm-5.3-flash",
           count: 3,
           ...options?.settings,
         }),
@@ -103,21 +121,13 @@ function makeHarness(options?: {
   const completionText =
     options?.completionText ?? "Delete them all\nKeep EO89 4K and delete the rest";
 
-  const fakeFetch: typeof fetch = async (input, init) => {
-    fetchCount += 1;
-    if (options?.fetch) return options.fetch(input, init);
-    return new Response(
-      JSON.stringify({
-        choices: [{ message: { content: completionText } }],
-      }),
-      { status: 200, headers: { "content-type": "application/json" } },
-    );
-  };
-
   async function init() {
     await createPlugin({
-      fetch: fakeFetch,
-      readKey: async () => "test-key",
+      runAgy: async (request, signal) => {
+        agyCount += 1;
+        if (options?.runAgy) return options.runAgy(request, signal);
+        return agyResult(completionText);
+      },
       runClaude: async (args, stdin, signal) => {
         if (!options?.runClaude) throw new Error("unexpected Claude Code call");
         return options.runClaude(args, stdin, signal);
@@ -138,7 +148,7 @@ function makeHarness(options?: {
     published,
     init,
     emit,
-    getFetchCount: () => fetchCount,
+    getAgyCount: () => agyCount,
   };
 }
 
@@ -164,7 +174,7 @@ test("persists suggestions across plugin reload", async () => {
   const reloaded = makeHarness({ kv: sharedKv });
   const rpc = await reloaded.init();
   assert.deepEqual(await rpc.suggestion({ threadId: "thr_1" }), READY);
-  assert.equal(reloaded.getFetchCount(), 0);
+  assert.equal(reloaded.getAgyCount(), 0);
 });
 
 test("reads suggestions stored by 0.1.4", async () => {
@@ -182,7 +192,7 @@ test("reads suggestions stored by 0.1.4", async () => {
     state: "hidden",
   });
   await settle();
-  assert.equal(harness.getFetchCount(), 0);
+  assert.equal(harness.getAgyCount(), 0);
 });
 
 test("reports pending while writing, then the suggestions", async () => {
@@ -191,11 +201,9 @@ test("reports pending while writing, then the suggestions", async () => {
     release = resolve;
   });
   const harness = makeHarness({
-    fetch: async () => {
+    runAgy: async () => {
       await gate;
-      return Response.json({
-        choices: [{ message: { content: "Delete them all\nKeep EO89 4K and delete the rest" } }],
-      });
+      return agyResult("Delete them all\nKeep EO89 4K and delete the rest");
     },
   });
   const rpc = await harness.init();
@@ -218,32 +226,30 @@ test("lazily generates for an already-idle thread and reports pending first", as
   assert.equal(initial.state, "pending");
 
   await settle();
-  assert.equal(harness.getFetchCount(), 1);
+  assert.equal(harness.getAgyCount(), 1);
   assert.deepEqual(harness.published.at(-1), {
     signal: "suggestion-changed",
     payload: { threadId: "thr_idle" },
   });
   assert.deepEqual(await rpc.suggestion({ threadId: "thr_idle" }), READY);
-  assert.equal(harness.getFetchCount(), 1);
+  assert.equal(harness.getAgyCount(), 1);
 });
 
 test("reports an upstream error and keeps it until retried", async () => {
   let fail = true;
   const harness = makeHarness({
-    fetch: async () =>
-      fail
-        ? Response.json({ error: { message: "Insufficient balance" } }, { status: 402 })
-        : Response.json({ choices: [{ message: { content: "Run the tests" } }] }),
+    runAgy: async () =>
+      fail ? agyError("Quota limit reached") : agyResult("Run the tests"),
   });
   const rpc = await harness.init();
   await harness.emit("thread.idle", idleEvent("thr_err"));
 
   assert.deepEqual(await rpc.suggestion({ threadId: "thr_err" }), {
     state: "failed",
-    error: "OpenCode Go HTTP 402: Insufficient balance",
+    error: "Antigravity failed: Quota limit reached",
   });
   await settle();
-  assert.equal(harness.getFetchCount(), 1, "a failure is not retried on its own");
+  assert.equal(harness.getAgyCount(), 1, "a failure is not retried on its own");
 
   fail = false;
   assert.equal((await rpc.retry({ threadId: "thr_err" })).state, "pending");
@@ -257,9 +263,9 @@ test("reports an upstream error and keeps it until retried", async () => {
 test("reports a timeout as a failure", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const harness = makeHarness({
-    fetch: (_input, init) =>
+    runAgy: (_request, signal) =>
       new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        signal.addEventListener("abort", () => reject(signal.reason));
       }),
   });
   const rpc = await harness.init();
@@ -269,7 +275,7 @@ test("reports a timeout as a failure", async (t) => {
   await idle;
   assert.deepEqual(await rpc.suggestion({ threadId: "thr_slow" }), {
     state: "failed",
-    error: "OpenCode Go did not answer within 120s",
+    error: "Antigravity did not answer within 120s",
   });
 });
 
@@ -306,7 +312,7 @@ test("dismiss hides suggestions so reopening does not re-generate", async () => 
   await settle();
 
   assert.deepEqual(result, { state: "hidden" });
-  assert.equal(reloaded.getFetchCount(), 0);
+  assert.equal(reloaded.getAgyCount(), 0);
 });
 
 test("dismissing while pending drops the late result", async () => {
@@ -315,9 +321,9 @@ test("dismissing while pending drops the late result", async () => {
     release = resolve;
   });
   const harness = makeHarness({
-    fetch: async () => {
+    runAgy: async () => {
       await gate;
-      return Response.json({ choices: [{ message: { content: "Run the tests" } }] });
+      return agyResult("Run the tests");
     },
   });
   const rpc = await harness.init();
@@ -356,7 +362,7 @@ test("does not lazily generate for non-idle or hidden threads", async () => {
   const rpc = await running.init();
   assert.deepEqual(await rpc.suggestion({ threadId: "thr_run" }), { state: "hidden" });
   await settle();
-  assert.equal(running.getFetchCount(), 0);
+  assert.equal(running.getAgyCount(), 0);
 });
 
 function claudeResult(result: string, isError = false): ProcessResult {
@@ -380,7 +386,7 @@ test("writes suggestions with Claude Code and the configured model", async () =>
   await harness.emit("thread.idle", idleEvent("thr_claude"));
 
   assert.deepEqual(await rpc.suggestion({ threadId: "thr_claude" }), READY);
-  assert.equal(harness.getFetchCount(), 0);
+  assert.equal(harness.getAgyCount(), 0);
   assert.equal(calls.length, 1);
   const [{ args, stdin }] = calls;
   assert.equal(args[args.indexOf("--model") + 1], "sonnet");
@@ -390,13 +396,34 @@ test("writes suggestions with Claude Code and the configured model", async () =>
   assert.doesNotMatch(stdin, /predict the next message/);
 });
 
-test("falls back to the default harness and model when settings are blank or unknown", async () => {
+test("asks Antigravity with the prompt split into system and user text", async () => {
+  const requests: AgyRequest[] = [];
+  const harness = makeHarness({
+    runAgy: async (request) => {
+      requests.push(request);
+      return agyResult("Run the tests");
+    },
+  });
+  await harness.init();
+  await harness.emit("thread.idle", idleEvent("thr_agy"));
+
+  assert.equal(requests.length, 1);
+  const [{ model, systemPrompt, stdin }] = requests;
+  assert.equal(model, "gemini-helium-medium");
+  assert.match(systemPrompt, /predict the next message/);
+  const { event, message } = JSON.parse(stdin);
+  assert.equal(event, "user");
+  assert.match(message.content, /Want me to delete the quarantine files\?/);
+  assert.doesNotMatch(message.content, /predict the next message/);
+});
+
+test("moves a retired harness and a blank model to the defaults", async () => {
   const models: string[] = [];
   const harness = makeHarness({
-    settings: { harness: "gpt-web", claudeCodeModel: "  " },
-    runClaude: async (args) => {
-      models.push(args[args.indexOf("--model") + 1]);
-      return claudeResult("Run the tests");
+    settings: { harness: "opencode-go", antigravityModel: "  " },
+    runAgy: async ({ model }) => {
+      models.push(model);
+      return agyResult("Run the tests");
     },
   });
   const rpc = await harness.init();
@@ -405,7 +432,34 @@ test("falls back to the default harness and model when settings are blank or unk
     state: "ready",
     options: ["Run the tests"],
   });
-  assert.deepEqual(models, ["sonnet"]);
+  assert.deepEqual(models, ["gemini-helium-medium"]);
+});
+
+for (const [id, error] of [
+  ["thr_signed_out", "authentication failed or timed out"],
+  ["thr_rejected", 'Eligibility check failed: oauth2: "invalid_grant" "Bad Request"'],
+]) {
+  test(`says how to sign in after: ${error}`, async () => {
+    const harness = makeHarness({ runAgy: async () => agyError(error) });
+    const rpc = await harness.init();
+    await harness.emit("thread.idle", idleEvent(id));
+    assert.deepEqual(await rpc.suggestion({ threadId: id }), {
+      state: "failed",
+      error: `Antigravity failed: ${error}. Run \`agy login\` on the bb server`,
+    });
+  });
+}
+
+test("reports an Antigravity failure that printed no result", async () => {
+  const harness = makeHarness({
+    runAgy: async () => ({ code: 2, stdout: "", stderr: "Starting\nunknown flag: --agent\n" }),
+  });
+  const rpc = await harness.init();
+  await harness.emit("thread.idle", idleEvent("thr_crash"));
+  assert.deepEqual(await rpc.suggestion({ threadId: "thr_crash" }), {
+    state: "failed",
+    error: "Antigravity failed: unknown flag: --agent",
+  });
 });
 
 test("reports a Claude Code error", async () => {
