@@ -30,7 +30,7 @@ const resultEventSchema = z.object({
   }),
 });
 
-/** An agent without agy's own system prompt and tools, which cost 24,000 tokens a run. */
+/** An agent without agy's default system prompt and tools, which cost 24,000 tokens a run. */
 function agentFile(systemPrompt: string): string {
   return `---
 name: ${AGENT}
@@ -117,5 +117,8 @@ export async function completeWithAntigravity(
     lastLine(stderr) ||
     result?.status ||
     `exit code ${code}`;
-  throw new Error(`Antigravity failed: ${detail.slice(0, 300)}`);
+  const hint = /\bauthenticat/iu.test(detail)
+    ? ". Run `agy login` on the bb server"
+    : "";
+  throw new Error(`Antigravity failed: ${detail.slice(0, 300)}${hint}`);
 }

@@ -45,8 +45,9 @@ The thread title, your last 10 messages (up to 2,400 characters each) and the
 end of the agent's reply (up to 24,000 characters) go to the harness you
 picked:
 
-- **Antigravity**: `agy` with no tools and only this plugin's instructions. Each
-  run gets a temporary home folder that holds a link to your `agy` sign-in, so
+- **Antigravity**: `agy` with only this plugin's instructions and none of its
+  file, shell, browser or web tools. It keeps one built-in tool, which only
+  lists and stops background tasks. Each run gets a temporary home folder that holds a link to your `agy` sign-in, so
   your rules, hooks and plugins stay out of the prompt and no conversation is
   saved on the machine. That also cuts agy's own overhead from about 24,000
   tokens a run to about 400. The prompt goes in on stdin and Google receives it
