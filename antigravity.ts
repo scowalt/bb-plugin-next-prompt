@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -6,9 +6,20 @@ import { type ChatMessage, splitMessages } from "./harness.ts";
 import { type ProcessResult, lastLine, runProcess } from "./process.ts";
 
 export const DEFAULT_ANTIGRAVITY_MODEL = "gemini-helium-medium";
+export const DEFAULT_AI_SERVICE_MODEL = "gemini-helium-low";
 const AGENT = "next-prompt";
 const DATA_DIR = join(".gemini", "antigravity-cli");
 const TOKEN_FILE = "antigravity-oauth-token";
+
+const signInPath = () => join(homedir(), DATA_DIR, TOKEN_FILE);
+
+export type HasAgySignIn = () => Promise<boolean>;
+
+export const hasAgySignIn: HasAgySignIn = () =>
+  access(signInPath()).then(
+    () => true,
+    () => false,
+  );
 
 export interface AgyRequest {
   model: string;
@@ -34,7 +45,7 @@ const resultEventSchema = z.object({
 function agentFile(systemPrompt: string): string {
   return `---
 name: ${AGENT}
-description: Predicts the user's next message.
+description: Writes short text for bb.
 excludeDefaultComponents: true
 tools: []
 ---
@@ -54,10 +65,7 @@ export const runAgy: RunAgy = async ({ model, systemPrompt, stdin }, signal) => 
     await mkdir(agents, { recursive: true });
     await mkdir(join(home, DATA_DIR), { recursive: true });
     await writeFile(join(agents, `${AGENT}.md`), agentFile(systemPrompt));
-    await symlink(
-      join(homedir(), DATA_DIR, TOKEN_FILE),
-      join(home, DATA_DIR, TOKEN_FILE),
-    );
+    await symlink(signInPath(), join(home, DATA_DIR, TOKEN_FILE));
     return await runProcess({
       command: "agy",
       args: [

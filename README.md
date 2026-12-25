@@ -25,6 +25,23 @@ bb plugin install 'git:https://github.com/scowalt/bb-plugin-next-prompt.git@^0.1
 bb plugin update next-prompt   # later releases in the same range
 ```
 
+## Thread titles and commit messages
+
+The plugin also gives bb an AI service named **Antigravity**, which writes
+thread titles and commit messages on your Google AI subscription. On Automatic,
+bb tries its own cloud service first, then plugins in alphabetical order, so
+this one comes before Codex and OpenCode Go. When Antigravity is signed out,
+fails or takes longer than bb's 8 seconds, Automatic moves on to the next
+service.
+
+```sh
+bb settings ai-services show                          # which service each task uses
+bb settings ai-services test thread-title             # write a sample title
+bb settings ai-services set thread-title next-prompt  # Antigravity only, with no fallback
+```
+
+This works with **Suggest next prompts** off, or with Claude Code writing them.
+
 ## Settings
 
 - **Suggest next prompts** — on by default.
@@ -35,6 +52,11 @@ bb plugin update next-prompt   # later releases in the same range
   `gemini-helium-medium`. On 14 real threads it answered in about 5 seconds and
   its suggestions read as well as Sonnet's. `gemini-4-neon-medium` takes about
   8 seconds.
+- **Thread title and commit message model** — the `agy` model for the AI
+  service above; default `gemini-helium-low`. On 12 real threads it took a
+  median of 4.8 seconds and at most 7.1, on a heavily loaded machine.
+  `gemini-helium-medium` took a median of 6.2, close to bb's 8-second limit, for
+  titles that were no better.
 - **Claude Code model** — anything `claude --model` accepts; default `sonnet`, run at low effort. Sonnet writes sharper suggestions than `haiku` and answers NONE when a thread is finished; `haiku` uses about a fifth of the quota.
 - **Suggestions** — how many options to ask for, 1 to 5; default 3. The model
   may offer fewer when there are fewer sensible next steps.
@@ -57,6 +79,10 @@ picked:
   MCP servers, no settings files (so no CLAUDE.md or hooks) and no saved
   session. The prompt goes in on stdin and Anthropic receives it under your
   Claude login.
+
+For a title or commit message, `agy` runs the same way and receives the prompt
+bb writes: the thread's messages and shortened agent replies, or the changed
+files with part of the diff.
 
 Suggestions persist in bb plugin storage across restarts, and opening an
 already-idle thread with no cached suggestion generates them on demand. They
