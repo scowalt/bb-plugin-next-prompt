@@ -327,48 +327,50 @@ export function createPlugin(deps: PluginDeps = defaultDeps) {
       changed(threadId);
     }
 
-    /** The idle thread's latest turn, or null when it shouldn't get suggestions. */
-    async function idleTurn(threadId: string): Promise<Turn | null> {
-      const thread = await bb.sdk.threads.get({ threadId });
-      if (
-        thread.status !== "idle" ||
-        thread.visibility === "hidden" ||
-        thread.archivedAt !== null ||
-        thread.deletedAt !== null
-      ) {
-        return null;
-      }
-      const { output } = await bb.sdk.threads.output({ threadId });
-      if (output === null || !output.trim()) return null;
-      return { title: thread.title ?? thread.titleFallback, assistantText: output };
-    }
-
     /** What the banner shows, starting generation for an idle thread with no outcome yet. */
     async function view(threadId: string): Promise<SuggestionView> {
-      const job = inFlight.get(threadId);
-      if (job) return pendingView(job);
-      const stored = await readStored(threadId);
-      if (stored) return storedView(stored);
-      if (!(await settings.get()).enabled) return { state: "hidden" };
-      let turn: Turn | null;
       try {
-        turn = await idleTurn(threadId);
+        const thread = await bb.sdk.threads.get({ threadId });
+        if (
+          thread.status !== "idle" ||
+          thread.visibility === "hidden" ||
+          thread.archivedAt !== null ||
+          thread.deletedAt !== null
+        ) {
+          return { state: "hidden" };
+        }
+        const job = inFlight.get(threadId);
+        if (job) return pendingView(job);
+        const stored = await readStored(threadId);
+        if (stored) return storedView(stored);
+        if (!(await settings.get()).enabled) return { state: "hidden" };
+        const { output } = await bb.sdk.threads.output({ threadId });
+        if (!output?.trim()) return { state: "hidden" };
+        const started = inFlight.get(threadId);
+        if (started) return pendingView(started);
+        const turn = { title: thread.title ?? thread.titleFallback, assistantText: output };
+        return pendingView(generate(threadId, turn).job);
       } catch (error) {
         const message = `Could not read the thread: ${errorMessage(error)}`;
         bb.log.warn(`suggestion for ${threadId} failed: ${message}`);
         return { state: "failed", error: message };
       }
-      if (turn === null) return { state: "hidden" };
-      const started = inFlight.get(threadId);
-      if (started) return pendingView(started);
-      return pendingView(generate(threadId, turn).job);
     }
 
-    bb.events.on("thread.active", ({ thread }) => forget(thread.id));
+    bb.events.on("thread.active", ({ thread }) => changed(thread.id));
+    bb.events.on("thread.failed", ({ thread }) => forget(thread.id));
     bb.events.on("thread.archived", ({ thread }) => forget(thread.id));
     bb.events.on("thread.deleted", ({ thread }) => forget(thread.id));
 
-    bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
+    bb.events.on("thread.idle", async (event) => {
+      const { thread, lastAssistantText } = event;
+      if (
+        "experimental_contextCompactionOnly" in event &&
+        event.experimental_contextCompactionOnly === true
+      ) {
+        changed(thread.id);
+        return;
+      }
       await forget(thread.id);
       if (thread.visibility === "hidden" || lastAssistantText === null) return;
       if (thread.parentThreadId !== null) {
