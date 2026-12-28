@@ -34,17 +34,22 @@ const agyError = (error: string): ProcessResult => ({
   stderr: `error: ${error}\n`,
 });
 
+const assistantReply = "All done. Want me to delete the quarantine files?";
+
+const visibleThread = (id: string) => ({
+  id,
+  status: "idle",
+  visibility: "visible",
+  archivedAt: null,
+  deletedAt: null,
+  parentThreadId: null,
+  title: "Fix bug",
+  titleFallback: null,
+});
+
 function makeHarness(options?: {
   kv?: Map<string, unknown>;
-  thread?: {
-    id: string;
-    status: string;
-    visibility: string;
-    archivedAt: number | null;
-    deletedAt: number | null;
-    title: string | null;
-    titleFallback: string | null;
-  };
+  thread?: ReturnType<typeof visibleThread>;
   output?: string | null;
   completionText?: string;
   runAgy?: (request: AgyRequest, signal: AbortSignal) => Promise<ProcessResult>;
@@ -53,6 +58,7 @@ function makeHarness(options?: {
   signedIn?: boolean;
   threadsGet?: () => Promise<unknown>;
 }) {
+  const { output = assistantReply } = options ?? {};
   const kv = options?.kv ?? new Map<string, unknown>();
   const events = new Map<string, Array<(payload: unknown) => unknown>>();
   const published: Array<{ signal: string; payload: unknown }> = [];
@@ -114,18 +120,8 @@ function makeHarness(options?: {
       threads: {
         promptHistory: async () => [],
         get: async ({ threadId }: { threadId: string }) =>
-          options?.threadsGet ? options.threadsGet() : options?.thread ?? {
-            id: threadId,
-            status: "idle",
-            visibility: "visible",
-            archivedAt: null,
-            deletedAt: null,
-            title: "Fix bug",
-            titleFallback: null,
-          },
-        output: async () => ({
-          output: options?.output ?? "All done. Want me to delete the quarantine files?",
-        }),
+          options?.threadsGet ? options.threadsGet() : options?.thread ?? visibleThread(threadId),
+        output: async () => ({ output }),
       },
     },
     experimental_aiServices: {
@@ -190,15 +186,14 @@ const READY: SuggestionView = {
   options: ["Delete them all", "Keep EO89 4K and delete the rest"],
 };
 
-const idleEvent = (id: string, lastAssistantText = "All done. Want me to delete the quarantine files?") => ({
-  thread: {
-    id,
-    parentThreadId: null as string | null,
-    visibility: "visible",
-    title: "Fix bug",
-    titleFallback: null,
-  },
+const idleEvent = (id: string, lastAssistantText: string | null = assistantReply) => ({
+  thread: visibleThread(id),
   lastAssistantText,
+});
+
+const compactionEvent = (id: string) => ({
+  ...idleEvent(id, null),
+  experimental_contextCompactionOnly: true,
 });
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
@@ -234,12 +229,16 @@ test("reads suggestions stored by 0.1.4", async () => {
   assert.equal(harness.getAgyCount(), 0);
 });
 
-test("reports pending while writing, then the suggestions", async () => {
+test("compaction hides a pending suggestion without cancelling it", async () => {
+  const threadId = "thr_wait";
+  const thread = visibleThread(threadId);
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   const harness = makeHarness({
+    thread,
+    output: null,
     runAgy: async () => {
       await gate;
       return agyResult("Delete them all\nKeep EO89 4K and delete the rest");
@@ -247,14 +246,21 @@ test("reports pending while writing, then the suggestions", async () => {
   });
   const rpc = await harness.init();
 
-  const idle = harness.emit("thread.idle", idleEvent("thr_wait"));
-  await settle();
-  const pending = await rpc.suggestion({ threadId: "thr_wait" });
+  const idle = harness.emit("thread.idle", idleEvent(threadId));
+  await new Promise((resolve) => setImmediate(resolve));
+  const pending = await rpc.suggestion({ threadId });
   assert.equal(pending.state, "pending");
+  thread.status = "active";
+  await harness.emit("thread.active", { thread });
+  assert.deepEqual(await rpc.suggestion({ threadId }), { state: "hidden" });
+  thread.status = "idle";
+  await harness.emit("thread.idle", compactionEvent(threadId));
+  assert.deepEqual(await rpc.suggestion({ threadId }), pending);
 
   release();
   await idle;
-  assert.deepEqual(await rpc.suggestion({ threadId: "thr_wait" }), READY);
+  assert.deepEqual(await rpc.suggestion({ threadId }), READY);
+  assert.equal(harness.getAgyCount(), 1);
 });
 
 test("lazily generates for an already-idle thread and reports pending first", async () => {
@@ -374,29 +380,78 @@ test("dismissing while pending drops the late result", async () => {
   assert.deepEqual(await rpc.suggestion({ threadId: "thr_d" }), { state: "hidden" });
 });
 
-test("thread.active clears persisted suggestions so the next turn generates fresh ones", async () => {
-  const sharedKv = new Map<string, unknown>();
-  const harness = makeHarness({ kv: sharedKv });
+test("hides suggestions while active and restores them after compaction without another request", async () => {
+  const threadId = "thr_compact";
+  const thread = visibleThread(threadId);
+  const harness = makeHarness({ thread, output: null });
   const rpc = await harness.init();
+  await harness.emit("thread.idle", idleEvent(threadId));
+  assert.deepEqual(await rpc.suggestion({ threadId }), READY);
 
-  await harness.emit("thread.idle", idleEvent("thr_2", "Done"));
-  assert.deepEqual(await rpc.suggestion({ threadId: "thr_2" }), READY);
+  const change = { signal: "suggestion-changed", payload: { threadId } };
+  harness.published.length = 0;
+  thread.status = "active";
+  await harness.emit("thread.active", { thread });
+  assert.deepEqual(harness.published, [change]);
+  assert.deepEqual(await rpc.suggestion({ threadId }), { state: "hidden" });
 
-  await harness.emit("thread.active", { thread: { id: "thr_2" } });
-  assert.equal(sharedKv.has("suggestion:thr_2"), false);
+  thread.status = "idle";
+  await harness.emit("thread.idle", compactionEvent(threadId));
+  assert.deepEqual(await rpc.suggestion({ threadId }), READY);
+  assert.deepEqual(harness.published, [change, change]);
+  assert.equal(harness.getAgyCount(), 1);
 });
+
+test("compaction preserves a dismissal until the next reply", async () => {
+  const threadId = "thr_dismissed";
+  const harness = makeHarness({ output: null });
+  const rpc = await harness.init();
+  await rpc.dismiss({ threadId });
+  await harness.emit("thread.active", { thread: { id: threadId } });
+  await harness.emit("thread.idle", compactionEvent(threadId));
+  assert.deepEqual(await rpc.suggestion({ threadId }), { state: "hidden" });
+  assert.deepEqual(harness.kv.get(`suggestion:${threadId}`), { state: "dismissed" });
+
+  await harness.emit("thread.active", { thread: { id: threadId } });
+  await harness.emit("thread.idle", idleEvent(threadId));
+  assert.deepEqual(await rpc.suggestion({ threadId }), READY);
+});
+
+test("a new reply replaces the previous suggestions", async () => {
+  const threadId = "thr_reply";
+  const harness = makeHarness({
+    runAgy: async ({ stdin }) => agyResult(stdin.includes("Tests passed") ? "Ship it" : "Run the tests"),
+  });
+  const rpc = await harness.init();
+  await harness.emit("thread.idle", idleEvent(threadId, "Done"));
+  assert.deepEqual(await rpc.suggestion({ threadId }), { state: "ready", options: ["Run the tests"] });
+  await harness.emit("thread.active", { thread: { id: threadId } });
+  await harness.emit("thread.idle", idleEvent(threadId, "Tests passed"));
+  assert.deepEqual(await rpc.suggestion({ threadId }), { state: "ready", options: ["Ship it"] });
+});
+
+for (const event of ["thread.idle", "thread.failed"]) {
+  test(`${event} without a reply clears stale suggestions before a later compaction`, async () => {
+    const threadId = "thr_empty";
+    const harness = makeHarness({ output: null });
+    const rpc = await harness.init();
+    await harness.emit("thread.idle", idleEvent(threadId));
+    await harness.emit("thread.active", { thread: { id: threadId } });
+    if (event === "thread.idle") {
+      await harness.emit(event, idleEvent(threadId, null));
+    } else {
+      await harness.emit(event, { thread: { id: threadId }, error: "Failed" });
+    }
+    await harness.emit("thread.active", { thread: { id: threadId } });
+    await harness.emit("thread.idle", compactionEvent(threadId));
+    assert.deepEqual(await rpc.suggestion({ threadId }), { state: "hidden" });
+    assert.equal(harness.getAgyCount(), 1);
+  });
+}
 
 test("does not lazily generate for non-idle or hidden threads", async () => {
   const running = makeHarness({
-    thread: {
-      id: "thr_run",
-      status: "running",
-      visibility: "visible",
-      archivedAt: null,
-      deletedAt: null,
-      title: "Running",
-      titleFallback: null,
-    },
+    thread: { ...visibleThread("thr_run"), status: "active" },
   });
   const rpc = await running.init();
   assert.deepEqual(await rpc.suggestion({ threadId: "thr_run" }), { state: "hidden" });
