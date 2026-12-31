@@ -11,6 +11,7 @@ not_shipped=(
   ':(exclude)README.md'
   ':(exclude)renovate.json'
   ':(exclude).gitignore'
+  ':(exclude).mise.toml'
 )
 
 head=$(git rev-parse HEAD)

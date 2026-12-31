@@ -11,11 +11,16 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    outputs:
+      bun-version: ${{ steps.mise.outputs.bun }}
     steps:
       - uses: actions/checkout@v7
+      - name: Read the Bun version from mise
+        id: mise
+        run: python3 -c 'import tomllib; print("bun=" + tomllib.load(open(".mise.toml", "rb"))["tools"]["bun"])' >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
-          bun-version: 1.4.5
+          bun-version: ${{ steps.mise.outputs.bun }}
       - name: Version in package.json is plain X.Y.Z
         run: |
           bun -e 'const { version } = await Bun.file("package.json").json(); if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`package.json version ${version} is not plain X.Y.Z`)'
@@ -40,7 +45,7 @@ jobs:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
-          bun-version: 1.4.5
+          bun-version: ${{ needs.check.outputs.bun-version }}
       - name: Publish the next version if what ships changed
         env:
           GH_TOKEN: ${{ github.token }}
